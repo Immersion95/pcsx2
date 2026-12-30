@@ -138,6 +138,7 @@ bool GSRenderer::Merge(int field)
 			if (mad_tex)
 			{
 				g_gs_device->ClearRenderTarget(mad_tex, 0);
+				g_gs_device->ResetExperimentalMADHistory();
 				mad_tex = nullptr;
 			}
 		}
@@ -164,8 +165,16 @@ bool GSRenderer::Merge(int field)
 	// FFMD (half frames) requires blend deinterlacing, so automatically use that. Same when SCANMSK is used but not blended in the merge circuit (Alpine Racer 3).
 	if (GSConfig.InterlaceMode != GSInterlaceMode::Automatic || (!game_deinterlacing && !m_regs->SMODE2.FFMD && !scanmask_frame))
 	{
-		field2 = ((static_cast<int>(GSConfig.InterlaceMode) - 2) & 1);
-		mode = ((static_cast<int>(GSConfig.InterlaceMode) - 2) >> 1);
+		if (GSConfig.InterlaceMode >= GSInterlaceMode::NewMod1 && GSConfig.InterlaceMode <= GSInterlaceMode::NewMod4)
+		{
+			// Experimental variants use the same field order as AdaptiveTFF.
+			mode = 4 + static_cast<int>(GSConfig.InterlaceMode) - static_cast<int>(GSInterlaceMode::NewMod1);
+		}
+		else
+		{
+			field2 = ((static_cast<int>(GSConfig.InterlaceMode) - 2) & 1);
+			mode = ((static_cast<int>(GSConfig.InterlaceMode) - 2) >> 1);
+		}
 	}
 
 	for (int i = 0; i < 2; i++)
@@ -241,6 +250,10 @@ bool GSRenderer::Merge(int field)
 		const float offset = is_bob ? (tex[1] ? tex_scale[1] : tex_scale[0]) : 0.0f;
 
 		g_gs_device->Interlace(fs, field ^ field2, mode, offset);
+	}
+	else
+	{
+		g_gs_device->ResetExperimentalMADHistory();
 	}
 
 	if (GSConfig.ShadeBoost)

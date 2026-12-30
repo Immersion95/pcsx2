@@ -3144,7 +3144,12 @@ void FullscreenUI::DrawGraphicsDisplaySettings(SettingsInterface* bsi)
 		FSUI_NSTR("Blend (Bottom Field First, Merge 2 Fields)"),
 		FSUI_NSTR("Adaptive (Top Field First)"),
 		FSUI_NSTR("Adaptive (Bottom Field First)"),
+		FSUI_NSTR("New Mod 1"),
+		FSUI_NSTR("New Mod 2"),
+		FSUI_NSTR("New Mod 3"),
+		FSUI_NSTR("New Mod 4"),
 	};
+	static_assert(std::size(s_deinterlacing_options) == static_cast<size_t>(GSInterlaceMode::Count));
 
 	BeginMenuButtons();
 
@@ -7003,6 +7008,10 @@ TRANSLATE_NOOP("FullscreenUI", "Blend (Top Field First, Merge 2 Fields)");
 TRANSLATE_NOOP("FullscreenUI", "Blend (Bottom Field First, Merge 2 Fields)");
 TRANSLATE_NOOP("FullscreenUI", "Adaptive (Top Field First)");
 TRANSLATE_NOOP("FullscreenUI", "Adaptive (Bottom Field First)");
+TRANSLATE_NOOP("FullscreenUI", "New Mod 1");
+TRANSLATE_NOOP("FullscreenUI", "New Mod 2");
+TRANSLATE_NOOP("FullscreenUI", "New Mod 3");
+TRANSLATE_NOOP("FullscreenUI", "New Mod 4");
 TRANSLATE_NOOP("FullscreenUI", "Nearest");
 TRANSLATE_NOOP("FullscreenUI", "Bilinear (Forced)");
 TRANSLATE_NOOP("FullscreenUI", "Bilinear (PS2)");

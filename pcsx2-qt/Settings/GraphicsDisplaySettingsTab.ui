@@ -275,6 +275,26 @@
        <string extracomment="Adaptive: deinterlacing method that should be translated.">Adaptive (Bottom Field First, Similar to Bob + Weave)</string>
       </property>
      </item>
+     <item>
+      <property name="text">
+       <string>New Mod 1</string>
+      </property>
+     </item>
+     <item>
+      <property name="text">
+       <string>New Mod 2</string>
+      </property>
+     </item>
+     <item>
+      <property name="text">
+       <string>New Mod 3</string>
+      </property>
+     </item>
+     <item>
+      <property name="text">
+       <string>New Mod 4</string>
+      </property>
+     </item>
     </widget>
    </item>
    <item row="5" column="1">

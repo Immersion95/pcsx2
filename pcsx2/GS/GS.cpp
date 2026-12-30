@@ -54,6 +54,7 @@
 #include "fmt/format.h"
 
 #include <fstream>
+#include <iterator>
 
 Pcsx2Config::GSOptions GSConfig;
 
@@ -823,7 +824,9 @@ void GSgetMemoryStats(SmallStringBase& info)
 void GSgetTitleStats(std::string& info)
 {
 	static constexpr const char* deinterlace_modes[] = {
-		"Automatic", "None", "Weave tff", "Weave bff", "Bob tff", "Bob bff", "Blend tff", "Blend bff", "Adaptive tff", "Adaptive bff"};
+		"Automatic", "None", "Weave tff", "Weave bff", "Bob tff", "Bob bff", "Blend tff", "Blend bff", "Adaptive tff", "Adaptive bff",
+		"New Mod 1", "New Mod 2", "New Mod 3", "New Mod 4"};
+	static_assert(std::size(deinterlace_modes) == static_cast<size_t>(GSInterlaceMode::Count));
 
 	const char* api_name = GSDevice::RenderAPIToString(g_gs_device->GetRenderAPI());
 	const char* hw_sw_name = (GSCurrentRenderer == GSRendererType::Null) ? " Null" : (GSIsHardwareRenderer() ? " HW" : " SW");
@@ -1338,6 +1341,10 @@ BEGIN_HOTKEY_LIST(g_gs_hotkeys){"Screenshot", TRANSLATE_NOOP("Hotkeys", "Graphic
 				TRANSLATE_NOOP("Hotkeys", "Blend (Bottom Field First)"),
 				TRANSLATE_NOOP("Hotkeys", "Adaptive (Top Field First)"),
 				TRANSLATE_NOOP("Hotkeys", "Adaptive (Bottom Field First)"),
+				TRANSLATE_NOOP("Hotkeys", "New Mod 1"),
+				TRANSLATE_NOOP("Hotkeys", "New Mod 2"),
+				TRANSLATE_NOOP("Hotkeys", "New Mod 3"),
+				TRANSLATE_NOOP("Hotkeys", "New Mod 4"),
 			}};
 
 			const GSInterlaceMode new_mode = static_cast<GSInterlaceMode>(

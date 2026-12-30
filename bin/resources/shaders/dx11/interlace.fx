@@ -79,13 +79,190 @@ float4 ps_main3(PS_INPUT input) : SV_Target0
 }
 
 
+
+// Experimental causal MAD variants. All use the current field and past fields only.
+// Thresholds are in normalized RGB units; quality/performance needs proper testing on real games.
+float nm_diff(float3 a, float3 b)
+{
+	float3 d = abs(a - b);
+	return max(max(d.x, d.y), d.z);
+}
+
+// Confidence-gated edge-directed interpolation. Compare three aligned pairs,
+// rather than choosing a diagonal from a single potentially misleading pixel.
+float4 nm_edge(float2 p, float2 dy, float dx, float4 hi, float4 lo)
+{
+	float4 vertical = (hi + lo) * 0.5f;
+	if (nm_diff(hi.rgb, lo.rgb) < 0.02f || p.x < 2.5f * dx || p.x > 1.0f - 2.5f * dx)
+		return vertical;
+
+	float2 x = float2(dx, 0.0f);
+	float4 hm1 = Texture.SampleLevel(Sampler, p - dy - x, 0);
+	float4 hp1 = Texture.SampleLevel(Sampler, p - dy + x, 0);
+	float4 lm1 = Texture.SampleLevel(Sampler, p + dy - x, 0);
+	float4 lp1 = Texture.SampleLevel(Sampler, p + dy + x, 0);
+	float4 hm2 = Texture.SampleLevel(Sampler, p - dy - 2.0f * x, 0);
+	float4 hp2 = Texture.SampleLevel(Sampler, p - dy + 2.0f * x, 0);
+	float4 lm2 = Texture.SampleLevel(Sampler, p + dy - 2.0f * x, 0);
+	float4 lp2 = Texture.SampleLevel(Sampler, p + dy + 2.0f * x, 0);
+
+	float cv = (nm_diff(hm1.rgb, lm1.rgb) + 2.0f * nm_diff(hi.rgb, lo.rgb) + nm_diff(hp1.rgb, lp1.rgb)) * 0.25f;
+	float ca = (nm_diff(hm2.rgb, lo.rgb) + 2.0f * nm_diff(hm1.rgb, lp1.rgb) + nm_diff(hi.rgb, lp2.rgb)) * 0.25f;
+	float cb = (nm_diff(hi.rgb, lm2.rgb) + 2.0f * nm_diff(hp1.rgb, lm1.rgb) + nm_diff(hp2.rgb, lo.rgb)) * 0.25f;
+	float best = min(ca, cb);
+	if (best + 0.012f >= cv * 0.8f)
+		return vertical;
+
+	float4 diagonal = ca < cb ? (hm1 + lp1) * 0.5f : (hp1 + lm1) * 0.5f;
+	float confidence = smoothstep(0.012f, 0.07f, cv - best) * smoothstep(0.005f, 0.03f, abs(ca - cb));
+	return lerp(vertical, diagonal, confidence);
+}
+
+// Mod 4: horizontal constant-velocity prediction, at most two texture pixels
+// per field. Verify the match using both known rows and the older opposite field.
+float4 nm_compensate(float2 p0, float2 p1, float2 p2, float2 p3, float2 dy, float dx,
+	float4 hi, float4 lo, float4 old_hi, float4 old_lo, float4 spatial, float4 fallback)
+{
+	if (p0.x < 6.5f * dx || p0.x > 1.0f - 6.5f * dx)
+		return fallback;
+	if (max(nm_diff(hi.rgb, old_hi.rgb), nm_diff(lo.rgb, old_lo.rgb)) < 0.045f)
+		return fallback;
+
+	float2 x = float2(dx, 0.0f);
+	float4 ul = Texture.SampleLevel(Sampler, p0 - dy - x, 0);
+	float4 lr = Texture.SampleLevel(Sampler, p0 + dy + x, 0);
+	// A flat/slow gradient is ambiguous: do not infer motion from a brightness change.
+	if (max(nm_diff(hi.rgb, ul.rgb), nm_diff(lo.rgb, lr.rgb)) < 0.035f)
+		return fallback;
+
+	float zero = (nm_diff(hi.rgb, old_hi.rgb) + nm_diff(lo.rgb, old_lo.rgb) +
+		nm_diff(ul.rgb, Texture.SampleLevel(Sampler, p2 - dy - x, 0).rgb) +
+		nm_diff(lr.rgb, Texture.SampleLevel(Sampler, p2 + dy + x, 0).rgb)) * 0.25f;
+	float best = zero;
+	float second = 2.0f;
+	int best_shift = 0;
+
+	for (int shift = -4; shift <= 4; shift += 2)
+	{
+		if (shift == 0)
+			continue;
+
+		float2 q = p2 + float(shift) * x;
+		float cost = (nm_diff(hi.rgb, Texture.SampleLevel(Sampler, q - dy, 0).rgb) + nm_diff(lo.rgb, Texture.SampleLevel(Sampler, q + dy, 0).rgb) +
+			nm_diff(ul.rgb, Texture.SampleLevel(Sampler, q - dy - x, 0).rgb) +
+			nm_diff(lr.rgb, Texture.SampleLevel(Sampler, q + dy + x, 0).rgb)) * 0.25f;
+		if (cost < best)
+		{
+			second = best;
+			best = cost;
+			best_shift = shift;
+		}
+		else
+		{
+			second = min(second, cost);
+		}
+	}
+
+	if (best_shift == 0 || best >= 0.065f || zero - best < 0.025f || second - best < 0.012f)
+		return fallback;
+
+	// t1 is one field old; t3 is three fields old. Even offsets avoid resampling blur.
+	float4 prediction = Texture.SampleLevel(Sampler, p1 + float(best_shift / 2) * x, 0);
+	float4 older = Texture.SampleLevel(Sampler, p3 + float(best_shift * 3 / 2) * x, 0);
+	float confidence = (1.0f - smoothstep(0.025f, 0.065f, best)) *
+		smoothstep(0.012f, 0.045f, second - best) *
+		(1.0f - smoothstep(0.035f, 0.10f, nm_diff(prediction.rgb, older.rgb))) *
+		(1.0f - smoothstep(0.20f, 0.65f, nm_diff(prediction.rgb, spatial.rgb)));
+	return lerp(fallback, prediction, confidence);
+}
+
+float4 nm_reconstruct(int variant, bool warming_up, int vpos, int field, float2 iptr,
+	float2 p0, float2 p1, float2 p2, float2 p3, float2 dy, float sensitivity, float dx)
+{
+	// Never modify scanlines actually supplied by the current field.
+	if ((vpos & 1) == field)
+		return Texture.SampleLevel(Sampler, p0, 0);
+	// At the outer rows, weave if stable; otherwise use the single valid current-field neighbor.
+	// Never sample across the boundary between the two field banks.
+	if (iptr.y < dy.y || iptr.y > 0.5f - dy.y)
+	{
+		float2 offset = iptr.y < dy.y ? dy : -dy;
+		float4 neighbor = Texture.SampleLevel(Sampler, p0 + offset, 0);
+		if (warming_up)
+			return neighbor;
+
+		float4 previous = Texture.SampleLevel(Sampler, p1, 0);
+		if (nm_diff(neighbor.rgb, Texture.SampleLevel(Sampler, p2 + offset, 0).rgb) == 0.0f &&
+			nm_diff(previous.rgb, Texture.SampleLevel(Sampler, p3, 0).rgb) == 0.0f)
+			return previous;
+		return neighbor;
+	}
+
+	float4 hi = Texture.SampleLevel(Sampler, p0 - dy, 0);
+	float4 lo = Texture.SampleLevel(Sampler, p0 + dy, 0);
+	if (warming_up)
+		return nm_edge(p0, dy, dx, hi, lo);
+
+	float4 center = Texture.SampleLevel(Sampler, p1, 0);
+	float4 old_hi = Texture.SampleLevel(Sampler, p2 - dy, 0);
+	float4 old_lo = Texture.SampleLevel(Sampler, p2 + dy, 0);
+	float4 old_center = Texture.SampleLevel(Sampler, p3, 0);
+	float mh = nm_diff(hi.rgb, old_hi.rgb);
+	float ml = nm_diff(lo.rgb, old_lo.rgb);
+	float mc = nm_diff(center.rgb, old_center.rgb);
+	float motion = max(max(mh, ml), mc);
+	if (motion == 0.0f)
+		return center;
+
+	float vertical_diff = nm_diff(hi.rgb, lo.rgb);
+	float center_diff = nm_diff(hi.rgb, center.rgb);
+	if (variant == 1)
+	{
+		// Mod 1: the original FastMAD decisions, except directional interpolation
+		// replaces its two-line vertical average in both reconstruction branches.
+		bool reconstruct = motion > sensitivity ||
+			(vertical_diff < sensitivity && center_diff - sensitivity >= (vertical_diff - sensitivity) * 0.90f);
+		return reconstruct ? nm_edge(p0, dy, dx, hi, lo) : center;
+	}
+
+	float4 spatial = nm_edge(p0, dy, dx, hi, lo);
+	// Mod 2: smooth motion confidence with an extra anti-comb test in flat areas.
+	float weight = smoothstep(0.015f, sensitivity, motion);
+	float comb = (1.0f - smoothstep(0.04f, 0.12f, vertical_diff)) *
+		smoothstep(0.02f, 0.09f, nm_diff(center.rgb, spatial.rgb)) *
+		smoothstep(0.005f, 0.045f, motion);
+	float4 result = lerp(center, spatial, max(weight, comb));
+	if (variant == 2)
+		return result;
+
+	// Mod 3: predict the missing sample's color one field ahead by extrapolating
+	// the previous opposite-field trend, only where both known rows corroborate it.
+	float3 dh = hi.rgb - old_hi.rgb;
+	float3 dl = lo.rgb - old_lo.rgb;
+	float3 dc = center.rgb - old_center.rgb;
+	float3 drift = (dh + dl) * 0.5f;
+	float consistency = max(nm_diff(dh, dl), nm_diff(dc, drift));
+	float confidence = (1.0f - smoothstep(0.025f, 0.12f, consistency)) *
+		smoothstep(0.015f, 0.08f, motion) * (1.0f - smoothstep(0.16f, 0.30f, motion));
+	float3 predicted = clamp(center.rgb + 0.5f * dc, float3(0.0f, 0.0f, 0.0f), float3(1.0f, 1.0f, 1.0f));
+	float3 guarded = clamp(predicted, max(float3(0.0f, 0.0f, 0.0f), spatial.rgb - 0.12f),
+		min(float3(1.0f, 1.0f, 1.0f), spatial.rgb + 0.12f));
+	result.rgb = lerp(result.rgb, guarded, confidence * 0.85f);
+	if (variant == 3)
+		return result;
+
+	return nm_compensate(p0, p1, p2, p3, dy, dx, hi, lo, old_hi, old_lo, spatial, result);
+}
+
 // MAD shader - reconstruction
 float4 ps_main4(PS_INPUT input) : SV_Target0
 {
 	// we use the contents of the MAD frame buffer to reconstruct the missing lines from the current
 	// field.
 
-	const int    idx         = int(ZrH.x);                          // buffer index passed from CPU
+	const int code = int(ZrH.x);
+	const int idx = code & 3;
+	const int variant = (code >> 2) & 7;
 	const int    field       = idx & 1;                             // current field
 	const int    vpos        = int(input.p.y);                      // vertical position of destination texture
 	const float  sensitivity = ZrH.w;                               // passed from CPU, higher values mean more likely to use weave
@@ -126,6 +303,14 @@ float4 ps_main4(PS_INPUT input) : SV_Target0
 			p_t2 = iptr + bofs;
 			p_t3 = iptr;
 			break;
+	}
+
+	if (variant != 0)
+	{
+		uint width, height;
+		Texture.GetDimensions(width, height);
+		return nm_reconstruct(variant, (code & 32) != 0, vpos, field, iptr,
+			p_t0, p_t1, p_t2, p_t3, lofs, sensitivity, 1.0f / float(width));
 	}
 
 	// calculating motion, only relevant for missing lines where the "center line" is pointed by p_t1

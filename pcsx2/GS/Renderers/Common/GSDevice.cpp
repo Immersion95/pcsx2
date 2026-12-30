@@ -1017,6 +1017,7 @@ void GSDevice::ClearCurrent()
 	m_weavebob = nullptr;
 	m_blend = nullptr;
 	m_mad = nullptr;
+	ResetExperimentalMADHistory();
 	m_target_tmp = nullptr;
 	m_cas = nullptr;
 	m_blur = nullptr;
@@ -1033,6 +1034,8 @@ void GSDevice::Merge(GSTexture* sTex[3], GSVector4* sRect, GSVector4* dRect, con
 void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffset)
 {
 	static int bufIdx = 0;
+	if (mode < 4 || mode > 7)
+		ResetExperimentalMADHistory();
 	float offset = yoffset * static_cast<float>(field);
 	offset = GSConfig.DisableInterlaceOffset ? 0.0f : offset;
 
@@ -1082,16 +1085,55 @@ void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffse
 			m_current = m_blend;
 			break;
 		case 3: // FastMAD Motion Adaptive Deinterlacing
-			bufIdx++;
-			bufIdx &= ~1;
-			bufIdx |= field;
-			bufIdx &= 3;
-			ResizeRenderTarget(&m_mad, ds.x, ds.y * 2.0f, true, false);
+		case 4: // New Mod 1
+		case 5: // New Mod 2
+		case 6: // New Mod 3
+		case 7: // New Mod 4
+		{
+			const bool experimental = (mode != 3);
+			if (experimental && (!m_mad || m_mad->GetWidth() != ds.x ||
+					m_mad->GetHeight() != ds.y * 2 || (bufIdx & 1) == field))
+			{
+				ResetExperimentalMADHistory();
+			}
+
+			if (experimental && m_experimental_mad_fields == 0)
+				bufIdx = field;
+			else
+			{
+				bufIdx++;
+				bufIdx &= ~1;
+				bufIdx |= field;
+				bufIdx &= 3;
+			}
+			if (!ResizeRenderTarget(&m_mad, ds.x, ds.y * 2.0f, true, false))
+			{
+				ResetExperimentalMADHistory();
+				m_current = m_merge;
+				break;
+			}
 			do_interlace(m_merge, m_mad, ShaderInterlace::MAD_BUFFER, Nearest, offset, bufIdx);
-			ResizeRenderTarget(&m_weavebob, ds.x, ds.y, true, false);
-			do_interlace(m_mad, m_weavebob, ShaderInterlace::MAD_RECONSTRUCT, Nearest, 0, bufIdx);
+			if (!ResizeRenderTarget(&m_weavebob, ds.x, ds.y, true, false))
+			{
+				ResetExperimentalMADHistory();
+				m_current = m_merge;
+				break;
+			}
+
+			// Only the reconstruction pass decodes these extra bits. Original MAD still receives 0..3.
+			// Bits 0-1: bank/field; bits 2-4: variant; bit 5: history not ready (spatial-only fallback).
+			int reconstruct_idx = bufIdx;
+			if (experimental)
+			{
+				m_experimental_mad_fields = std::min(m_experimental_mad_fields + 1, 4);
+				reconstruct_idx |= (mode - 3) << 2;
+				if (m_experimental_mad_fields < 4)
+					reconstruct_idx |= 32;
+			}
+			do_interlace(m_mad, m_weavebob, ShaderInterlace::MAD_RECONSTRUCT, Nearest, 0, reconstruct_idx);
 			m_current = m_weavebob;
 			break;
+		}
 		default:
 			m_current = m_merge;
 			break;

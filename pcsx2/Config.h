@@ -300,6 +300,10 @@ enum class GSInterlaceMode : u8
 	BlendBFF,
 	AdaptiveTFF,
 	AdaptiveBFF,
+	NewMod1,
+	NewMod2,
+	NewMod3,
+	NewMod4,
 	Count
 };
 
