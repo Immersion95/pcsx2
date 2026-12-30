@@ -137,66 +137,130 @@ vec4 nm_edge(vec2 p, vec2 dy, float dx, vec4 hi, vec4 lo)
 	return mix(vertical, diagonal, confidence);
 }
 
-// Mod 4: horizontal constant-velocity prediction, at most two texture pixels
-// per field. Verify the match using both known rows and the older opposite field.
-vec4 nm_compensate(vec2 p0, vec2 p1, vec2 p2, vec2 p3, vec2 dy, float dx,
-	vec4 hi, vec4 lo, vec4 old_hi, vec4 old_lo, vec4 spatial, vec4 fallback)
+// Select a real source color on high-contrast, locally flat pixel-art edges.
+// Continuous-tone areas keep the softer reconstruction: no sharpening halo.
+vec4 nm_pixel_spatial(vec2 p, vec2 dy, float dx, vec4 hi, vec4 lo, vec4 previous, vec4 soft, bool strict)
 {
-	if (p0.x < 6.5f * dx || p0.x > 1.0f - 6.5f * dx)
-		return fallback;
-	if (max(nm_diff(hi.rgb, old_hi.rgb), nm_diff(lo.rgb, old_lo.rgb)) < 0.045f)
-		return fallback;
+	// Strict mode never synthesizes an intermediate color, including during warm-up.
+	vec4 nearest = nm_diff(hi.rgb, soft.rgb) + 0.1f * nm_diff(hi.rgb, previous.rgb) <=
+		nm_diff(lo.rgb, soft.rgb) + 0.1f * nm_diff(lo.rgb, previous.rgb) ? hi : lo;
+	if (nm_diff(hi.rgb, lo.rgb) < 0.06f || p.x < 2.5f * dx || p.x > 1.0f - 2.5f * dx)
+		return strict ? nearest : soft;
 
 	vec2 x = vec2(dx, 0.0f);
-	vec4 ul = textureLod(samp0, p0 - dy - x, 0);
-	vec4 lr = textureLod(samp0, p0 + dy + x, 0);
-	// A flat/slow gradient is ambiguous: do not infer motion from a brightness change.
-	if (max(nm_diff(hi.rgb, ul.rgb), nm_diff(lo.rgb, lr.rgb)) < 0.035f)
+	vec4 hm = textureLod(samp0, p - dy - x, 0);
+	vec4 hp = textureLod(samp0, p - dy + x, 0);
+	vec4 lm = textureLod(samp0, p + dy - x, 0);
+	vec4 lp = textureLod(samp0, p + dy + x, 0);
+	// Require actual repeated source colors, not just a smooth gradient.
+	float hflat = min(nm_diff(hi.rgb, hm.rgb), nm_diff(hi.rgb, hp.rgb));
+	float lflat = min(nm_diff(lo.rgb, lm.rgb), nm_diff(lo.rgb, lp.rgb));
+	if (!strict && (hflat > 0.008f || lflat > 0.008f))
+		return soft;
+
+	vec4 h2m = textureLod(samp0, p - dy - 2.0f * x, 0);
+	vec4 h2p = textureLod(samp0, p - dy + 2.0f * x, 0);
+	vec4 l2m = textureLod(samp0, p + dy - 2.0f * x, 0);
+	vec4 l2p = textureLod(samp0, p + dy + 2.0f * x, 0);
+	float cv = (nm_diff(hm.rgb, lm.rgb) + 2.0f * nm_diff(hi.rgb, lo.rgb) + nm_diff(hp.rgb, lp.rgb)) * 0.25f;
+	float ca = (nm_diff(h2m.rgb, lo.rgb) + 2.0f * nm_diff(hm.rgb, lp.rgb) + nm_diff(hi.rgb, l2p.rgb)) * 0.25f;
+	float cb = (nm_diff(hi.rgb, l2m.rgb) + 2.0f * nm_diff(hp.rgb, lm.rgb) + nm_diff(h2p.rgb, lo.rgb)) * 0.25f;
+
+	// Match a diagonal only when it is supported by its neighborhood.
+	if (ca + 0.015f < min(cb, cv * 0.80f) && nm_diff(hm.rgb, lp.rgb) < 0.025f)
+		return hm;
+	if (cb + 0.015f < min(ca, cv * 0.80f) && nm_diff(hp.rgb, lm.rgb) < 0.025f)
+		return hp;
+
+	// Ambiguous edge: choose one of the known current-field pixels.
+	// Previous color breaks ties only; it is never directly blended into the edge.
+	float hsupport = nm_diff(hi.rgb, hm.rgb) + nm_diff(hi.rgb, hp.rgb);
+	float lsupport = nm_diff(lo.rgb, lm.rgb) + nm_diff(lo.rgb, lp.rgb);
+	float hint = (nm_diff(hi.rgb, previous.rgb) - nm_diff(lo.rgb, previous.rgb)) * 0.25f;
+	return hsupport + hint <= lsupport ? hi : lo;
+}
+
+// Sharp, causal motion compensation. Search up to eight native pixels per
+// field horizontally. Integer texel offsets keep the original palette;
+// contradictory history matches fall back rather than mixing two images.
+vec4 nm_compensate(vec2 p0, vec2 p1, vec2 p2, vec2 p3, vec2 dy, float dx, float native_scale,
+	vec4 hi, vec4 lo, vec4 old_hi, vec4 old_lo, vec4 spatial, vec4 fallback)
+{
+	float stride = max(1.0f, floor(native_scale + 0.5f)) * dx;
+	if (p0.x < stride + 0.5f * dx || p0.x > 1.0f - stride - 0.5f * dx)
+		return fallback;
+	if (max(nm_diff(hi.rgb, old_hi.rgb), nm_diff(lo.rgb, old_lo.rgb)) < 0.035f)
 		return fallback;
 
+	vec2 side = vec2(stride, 0.0f);
+	vec4 ul = textureLod(samp0, p0 - dy - side, 0);
+	vec4 lr = textureLod(samp0, p0 + dy + side, 0);
 	float zero = (nm_diff(hi.rgb, old_hi.rgb) + nm_diff(lo.rgb, old_lo.rgb) +
-		nm_diff(ul.rgb, textureLod(samp0, p2 - dy - x, 0).rgb) +
-		nm_diff(lr.rgb, textureLod(samp0, p2 + dy + x, 0).rgb)) * 0.25f;
-	float best = zero;
-	float second = 2.0f;
-	int best_shift = 0;
+		nm_diff(ul.rgb, textureLod(samp0, p2 - dy - side, 0).rgb) +
+		nm_diff(lr.rgb, textureLod(samp0, p2 + dy + side, 0).rgb)) * 0.25f;
+	if (zero < 0.035f)
+		return fallback;
 
-	for (int shift = -4; shift <= 4; shift += 2)
+	// A smooth brightness ramp is not reliable displacement evidence.
+	if (max(nm_diff(hi.rgb, ul.rgb), nm_diff(lo.rgb, lr.rgb)) < 0.025f &&
+		nm_diff(hi.rgb, lo.rgb) < 0.06f)
+		return fallback;
+
+	float best = 2.0f;
+	float conflict = 2.0f;
+	vec4 best_color = fallback;
+	bool found = false;
+	for (int shift = -8; shift <= 8; shift++)
 	{
-		if (shift == 0)
+		if (shift == 0 || abs(shift) == 7)
 			continue;
 
-		vec2 q = p2 + float(shift) * x;
-		float cost = (nm_diff(hi.rgb, textureLod(samp0, q - dy, 0).rgb) + nm_diff(lo.rgb, textureLod(samp0, q + dy, 0).rgb) +
-			nm_diff(ul.rgb, textureLod(samp0, q - dy - x, 0).rgb) +
-			nm_diff(lr.rgb, textureLod(samp0, q + dy + x, 0).rgb)) * 0.25f;
-		if (cost < best)
+		vec2 d = vec2(float(shift) * stride, 0.0f);
+		// Check both field history samples and all matching neighborhood taps.
+		if (p0.x + 3.0f * d.x < 0.5f * dx || p0.x + 3.0f * d.x > 1.0f - 0.5f * dx ||
+			p0.x + 2.0f * d.x < stride + 0.5f * dx || p0.x + 2.0f * d.x > 1.0f - stride - 0.5f * dx)
+			continue;
+		vec2 q = p2 + 2.0f * d;
+		float rows = nm_diff(hi.rgb, textureLod(samp0, q - dy, 0).rgb) + nm_diff(lo.rgb, textureLod(samp0, q + dy, 0).rgb);
+		// Most invalid shifts fail after only two texture reads.
+		if (rows > 0.14f)
+			continue;
+		float cost = (rows + nm_diff(ul.rgb, textureLod(samp0, q - dy - side, 0).rgb) +
+			nm_diff(lr.rgb, textureLod(samp0, q + dy + side, 0).rgb)) * 0.25f;
+		if (cost > 0.06f || zero - cost < 0.025f)
+			continue;
+
+		vec4 prediction = textureLod(samp0, p1 + d, 0);
+		vec4 older = textureLod(samp0, p3 + 3.0f * d, 0);
+		float temporal = nm_diff(prediction.rgb, older.rgb);
+		if (temporal > 0.05f)
+			continue;
+		float score = cost + 0.5f * temporal + 0.0005f * abs(float(shift));
+		// Near-perfect matches may restore thin detail absent from BOTH known lines.
+		// Less certain matches must also agree broadly with the current field.
+		if (score > 0.025f && nm_diff(prediction.rgb, spatial.rgb) > 0.25f)
+			continue;
+
+		if (score < best)
 		{
-			second = best;
-			best = cost;
-			best_shift = shift;
+			if (found && nm_diff(prediction.rgb, best_color.rgb) > 0.035f)
+				conflict = min(conflict, best);
+			best = score;
+			best_color = prediction;
+			found = true;
 		}
-		else
-		{
-			second = min(second, cost);
-		}
+		else if (nm_diff(prediction.rgb, best_color.rgb) > 0.035f)
+			conflict = min(conflict, score);
 	}
 
-	if (best_shift == 0 || best >= 0.065f || zero - best < 0.025f || second - best < 0.012f)
-		return fallback;
-
-	// t1 is one field old; t3 is three fields old. Even offsets avoid resampling blur.
-	vec4 prediction = textureLod(samp0, p1 + float(best_shift / 2) * x, 0);
-	vec4 older = textureLod(samp0, p3 + float(best_shift * 3 / 2) * x, 0);
-	float confidence = (1.0f - smoothstep(0.025f, 0.065f, best)) *
-		smoothstep(0.012f, 0.045f, second - best) *
-		(1.0f - smoothstep(0.035f, 0.10f, nm_diff(prediction.rgb, older.rgb))) *
-		(1.0f - smoothstep(0.20f, 0.65f, nm_diff(prediction.rgb, spatial.rgb)));
-	return mix(fallback, prediction, confidence);
+	// Do not interpolate the winning color with a blurry fallback.
+	if (found && best < 0.045f && conflict - best > 0.012f)
+		return best_color;
+	return fallback;
 }
 
 vec4 nm_reconstruct(int variant, bool warming_up, int vpos, int field, vec2 iptr,
-	vec2 p0, vec2 p1, vec2 p2, vec2 p3, vec2 dy, float sensitivity, float dx)
+	vec2 p0, vec2 p1, vec2 p2, vec2 p3, vec2 dy, float sensitivity, float dx, float native_scale)
 {
 	// Never modify scanlines actually supplied by the current field.
 	if ((vpos & 1) == field)
@@ -220,7 +284,10 @@ vec4 nm_reconstruct(int variant, bool warming_up, int vpos, int field, vec2 iptr
 	vec4 hi = textureLod(samp0, p0 - dy, 0);
 	vec4 lo = textureLod(samp0, p0 + dy, 0);
 	if (warming_up)
-		return nm_edge(p0, dy, dx, hi, lo);
+	{
+		vec4 edge = nm_edge(p0, dy, dx, hi, lo);
+		return variant == 3 ? nm_pixel_spatial(p0, dy, dx, hi, lo, hi, edge, true) : edge;
+	}
 
 	vec4 center = textureLod(samp0, p1, 0);
 	vec4 old_hi = textureLod(samp0, p2 - dy, 0);
@@ -254,7 +321,7 @@ vec4 nm_reconstruct(int variant, bool warming_up, int vpos, int field, vec2 iptr
 	if (variant == 2)
 		return result;
 
-	// Mod 3: predict the missing sample's color one field ahead by extrapolating
+	// Predict the missing sample's color one field ahead by extrapolating
 	// the previous opposite-field trend, only where both known rows corroborate it.
 	vec3 dh = hi.rgb - old_hi.rgb;
 	vec3 dl = lo.rgb - old_lo.rgb;
@@ -267,10 +334,16 @@ vec4 nm_reconstruct(int variant, bool warming_up, int vpos, int field, vec2 iptr
 	vec3 guarded = clamp(predicted, max(vec3(0.0f, 0.0f, 0.0f), spatial.rgb - 0.12f),
 		min(vec3(1.0f, 1.0f, 1.0f), spatial.rgb + 0.12f));
 	result.rgb = mix(result.rgb, guarded, confidence * 0.85f);
-	if (variant == 3)
-		return result;
+	// Mod 3 V2: strict pixel-art mode, with no interpolated colors.
+	// Mod 4 V2: preserve discrete colors on edges while retaining smooth gradients.
+	bool strict = variant == 3;
+	vec4 fallback = nm_pixel_spatial(p0, dy, dx, hi, lo, center, strict ? spatial : result, strict);
 
-	return nm_compensate(p0, p1, p2, p3, dy, dx, hi, lo, old_hi, old_lo, spatial, result);
+	// Coherent brightness changes (fades) are not displacement evidence.
+	if (consistency < 0.015f && motion < 0.20f)
+		return strict ? fallback : result;
+
+	return nm_compensate(p0, p1, p2, p3, dy, dx, native_scale, hi, lo, old_hi, old_lo, spatial, fallback);
 }
 
 void ps_main4()
@@ -327,7 +400,7 @@ void ps_main4()
 	if (variant != 0)
 	{
 		o_col0 = nm_reconstruct(variant, (code & 32) != 0, vpos, field, iptr,
-			p_t0, p_t1, p_t2, p_t3, lofs, sensitivity, 1.0f / float(textureSize(samp0, 0).x));
+			p_t0, p_t1, p_t2, p_t3, lofs, sensitivity, 1.0f / float(textureSize(samp0, 0).x), ZrH.z);
 		return;
 	}
 

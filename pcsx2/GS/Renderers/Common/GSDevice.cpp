@@ -1031,7 +1031,7 @@ void GSDevice::Merge(GSTexture* sTex[3], GSVector4* sRect, GSVector4* dRect, con
 	m_current = m_merge;
 }
 
-void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffset)
+void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffset, float render_scale)
 {
 	static int bufIdx = 0;
 	if (mode < 4 || mode > 7)
@@ -1039,7 +1039,7 @@ void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffse
 	float offset = yoffset * static_cast<float>(field);
 	offset = GSConfig.DisableInterlaceOffset ? 0.0f : offset;
 
-	auto do_interlace = [this](GSTexture* sTex, GSTexture* dTex, ShaderInterlace shader, Filter filter, float yoffset, int bufIdx) {
+	auto do_interlace = [this, render_scale](GSTexture* sTex, GSTexture* dTex, ShaderInterlace shader, Filter filter, float yoffset, int bufIdx) {
 		const GSVector2i ds_i = dTex->GetSize();
 		const GSVector2 ds = GSVector2(static_cast<float>(ds_i.x), static_cast<float>(ds_i.y));
 
@@ -1056,8 +1056,13 @@ void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffse
 				dRect.w -= half_size;
 		}
 
+		// ZrH.z is unused by MAD reconstruction. Sharp Mods 3 and 4 use it as
+		// the source upscale, so motion search stays meaningful at higher resolutions.
+		const int variant = (bufIdx >> 2) & 7;
+		const float height_or_scale = (shader == ShaderInterlace::MAD_RECONSTRUCT && (variant == 3 || variant == 4)) ?
+			std::clamp(render_scale, 1.0f, 10.0f) : ds.y;
 		const InterlaceConstantBuffer cb = {
-			GSVector4(static_cast<float>(bufIdx), 1.0f / ds.y, ds.y, MAD_SENSITIVITY)
+			GSVector4(static_cast<float>(bufIdx), 1.0f / ds.y, height_or_scale, MAD_SENSITIVITY)
 		};
 
 		GL_PUSH("DoInterlace %dx%d Shader:%d Filter:%d", ds_i.x, ds_i.y, static_cast<int>(shader), filter);

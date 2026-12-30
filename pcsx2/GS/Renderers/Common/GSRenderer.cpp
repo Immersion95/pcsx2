@@ -249,7 +249,7 @@ bool GSRenderer::Merge(int field)
 	{
 		const float offset = is_bob ? (tex[1] ? tex_scale[1] : tex_scale[0]) : 0.0f;
 
-		g_gs_device->Interlace(fs, field ^ field2, mode, offset);
+		g_gs_device->Interlace(fs, field ^ field2, mode, offset, tex[1] ? tex_scale[1] : tex_scale[0]);
 	}
 	else
 	{
