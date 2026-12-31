@@ -277,22 +277,22 @@
      </item>
      <item>
       <property name="text">
-       <string>New Mod 1</string>
+       <string>MADI Edge Sharp</string>
       </property>
      </item>
      <item>
       <property name="text">
-       <string>New Mod 2</string>
+       <string>MADI Edge Hybrid</string>
       </property>
      </item>
      <item>
       <property name="text">
-       <string>New Mod 3</string>
+       <string>MADI Edge Wide</string>
       </property>
      </item>
      <item>
       <property name="text">
-       <string>New Mod 4</string>
+       <string>MADI Edge Symmetric</string>
       </property>
      </item>
     </widget>

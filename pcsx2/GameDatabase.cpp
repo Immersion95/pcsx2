@@ -665,7 +665,7 @@ bool GameDatabaseSchema::GameEntry::configMatchesHWFix(const Pcsx2Config::GSOpti
 			return (static_cast<int>(config.TexturePreloading) <= value);
 
 		case GSHWFixId::Deinterlace:
-			return (config.InterlaceMode == GSInterlaceMode::Automatic || static_cast<int>(config.InterlaceMode) == value);
+			return (config.InterlaceMode == GSInterlaceMode::Automatic || config.InterlaceMode == NormalizeGSInterlaceMode(value));
 
 		case GSHWFixId::CPUSpriteRenderBW:
 			return (config.UserHacks_CPUSpriteRenderBW == value);
@@ -872,7 +872,7 @@ void GameDatabaseSchema::GameEntry::applyGSHardwareFixes(Pcsx2Config::GSOptions&
 				if (value >= static_cast<int>(GSInterlaceMode::Automatic) && value < static_cast<int>(GSInterlaceMode::Count))
 				{
 					if (config.InterlaceMode == GSInterlaceMode::Automatic)
-						config.InterlaceMode = static_cast<GSInterlaceMode>(value);
+						config.InterlaceMode = NormalizeGSInterlaceMode(value);
 					else
 						Console.Warning("GameDB: Game requires different deinterlace mode but it has been overridden by user setting.");
 				}

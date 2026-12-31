@@ -51,7 +51,44 @@ static const char* s_anisotropic_filtering_entries[] = {QT_TRANSLATE_NOOP("Graph
 	QT_TRANSLATE_NOOP("GraphicsSettingsWidget", "8x"), QT_TRANSLATE_NOOP("GraphicsSettingsWidget", "16x"), nullptr};
 static const char* s_anisotropic_filtering_values[] = {"0", "2", "4", "8", "16", nullptr};
 
-static constexpr int DEFAULT_INTERLACE_MODE = 0;
+// This list is compact, but the MADI Edge settings retain their V2 IDs (12/13).
+static void BindInterlaceModeSetting(SettingsInterface* sif, QComboBox* widget)
+{
+	using Accessor = SettingWidgetBinder::SettingAccessor<QComboBox>;
+	constexpr const char* section = "EmuCore/GS";
+	constexpr const char* key = "deinterlace_mode";
+	const int global_index = GSInterlaceModeToMenuIndex(NormalizeGSInterlaceMode(Host::GetBaseIntSettingValue(section, key, 0)));
+	if (sif)
+	{
+		Accessor::makeNullableInt(widget, global_index);
+		const std::optional<int> game_value = sif->GetOptionalIntValue(section, key);
+		Accessor::setNullableIntValue(widget, game_value.has_value() ?
+			std::optional<int>(GSInterlaceModeToMenuIndex(NormalizeGSInterlaceMode(game_value.value()))) : std::nullopt);
+		Accessor::connectValueChanged(widget, [sif, widget]() {
+			if (widget->currentIndex() < 0)
+				return;
+			const std::optional<int> index = Accessor::getNullableIntValue(widget);
+			if (index.has_value())
+				sif->SetIntValue("EmuCore/GS", "deinterlace_mode", static_cast<int>(GSInterlaceModeFromMenuIndex(index.value())));
+			else
+				sif->DeleteValue("EmuCore/GS", "deinterlace_mode");
+			QtHost::SaveGameSettings(sif, true);
+			g_emu_thread->reloadGameSettings();
+		});
+	}
+	else
+	{
+		Accessor::setIntValue(widget, global_index);
+		Accessor::connectValueChanged(widget, [widget]() {
+			const int index = widget->currentIndex();
+			if (index < 0)
+				return;
+			Host::SetBaseIntSettingValue("EmuCore/GS", "deinterlace_mode", static_cast<int>(GSInterlaceModeFromMenuIndex(index)));
+			Host::CommitBaseSettingChanges();
+			g_emu_thread->applySettings();
+		});
+	}
+}
 static constexpr int DEFAULT_TV_SHADER_MODE = 0;
 static constexpr int DEFAULT_CAS_SHARPNESS = 50;
 
@@ -78,7 +115,7 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, 
 		sif, m_display.aspectRatio, "EmuCore/GS", "AspectRatio", Pcsx2Config::GSOptions::AspectRatioNames, AspectRatioType::RAuto4_3_3_2);
 	SettingWidgetBinder::BindWidgetToEnumSetting(sif, m_display.fmvAspectRatio, "EmuCore/GS", "FMVAspectRatioSwitch",
 		Pcsx2Config::GSOptions::FMVAspectRatioSwitchNames, FMVAspectRatioSwitchType::Off);
-	SettingWidgetBinder::BindWidgetToIntSetting(sif, m_display.interlacing, "EmuCore/GS", "deinterlace_mode", DEFAULT_INTERLACE_MODE);
+	BindInterlaceModeSetting(sif, m_display.interlacing);
 	SettingWidgetBinder::BindWidgetToIntSetting(
 		sif, m_display.bilinearFiltering, "EmuCore/GS", "linear_present_mode", static_cast<int>(GSPostBilinearMode::BilinearSmooth));
 	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_display.widescreenPatches, "EmuCore", "EnableWideScreenPatches", false);

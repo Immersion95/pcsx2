@@ -300,12 +300,39 @@ enum class GSInterlaceMode : u8
 	BlendBFF,
 	AdaptiveTFF,
 	AdaptiveBFF,
-	NewMod1,
-	NewMod2,
-	NewMod3,
-	NewMod4,
+	// 10 and 11 were experimental Mods 1 and 2. Keep the saved IDs of Mods 3/4.
+	MADIEdgeSharp = 12,
+	MADIEdgeHybrid = 13,
+	MADIEdgeWide = 14,
+	MADIEdgeSymmetric = 15,
 	Count
 };
+
+// The two removed modes map to the original adaptive (TFF) algorithm. The
+// display lists remain contiguous while settings retain the existing numeric IDs.
+constexpr GSInterlaceMode NormalizeGSInterlaceMode(int value)
+{
+	if (value < 0 || value >= static_cast<int>(GSInterlaceMode::Count))
+		return GSInterlaceMode::Automatic;
+	if (value == 10 || value == 11)
+		return GSInterlaceMode::AdaptiveTFF;
+	return static_cast<GSInterlaceMode>(value);
+}
+
+static constexpr int GS_INTERLACE_MENU_COUNT = static_cast<int>(GSInterlaceMode::Count) - 2;
+
+constexpr int GSInterlaceModeToMenuIndex(GSInterlaceMode mode)
+{
+	const int value = static_cast<int>(NormalizeGSInterlaceMode(static_cast<int>(mode)));
+	return value >= 12 ? value - 2 : value;
+}
+
+constexpr GSInterlaceMode GSInterlaceModeFromMenuIndex(int index)
+{
+	if (index < 0 || index >= GS_INTERLACE_MENU_COUNT)
+		return GSInterlaceMode::Automatic;
+	return NormalizeGSInterlaceMode(index >= 10 ? index + 2 : index);
+}
 
 enum class GSPostBilinearMode : u8
 {

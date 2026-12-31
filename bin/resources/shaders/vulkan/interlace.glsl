@@ -97,7 +97,7 @@ void ps_main3()
 
 
 // MAD shader - reconstruction
-#ifdef ps_main4
+#if defined(ps_main4) || defined(ps_main5) || defined(ps_main6)
 
 // Experimental causal MAD variants. All use the current field and past fields only.
 // Thresholds are in normalized RGB units; quality/performance needs proper testing on real games.
@@ -212,7 +212,7 @@ vec4 nm_compensate(vec2 p0, vec2 p1, vec2 p2, vec2 p3, vec2 dy, float dx, float 
 	bool found = false;
 	for (int shift = -8; shift <= 8; shift++)
 	{
-		if (shift == 0 || abs(shift) == 7)
+		if (shift == 0)
 			continue;
 
 		vec2 d = vec2(float(shift) * stride, 0.0f);
@@ -301,25 +301,14 @@ vec4 nm_reconstruct(int variant, bool warming_up, int vpos, int field, vec2 iptr
 		return center;
 
 	float vertical_diff = nm_diff(hi.rgb, lo.rgb);
-	float center_diff = nm_diff(hi.rgb, center.rgb);
-	if (variant == 1)
-	{
-		// Mod 1: the original FastMAD decisions, except directional interpolation
-		// replaces its two-line vertical average in both reconstruction branches.
-		bool reconstruct = motion > sensitivity ||
-			(vertical_diff < sensitivity && center_diff - sensitivity >= (vertical_diff - sensitivity) * 0.90f);
-		return reconstruct ? nm_edge(p0, dy, dx, hi, lo) : center;
-	}
 
 	vec4 spatial = nm_edge(p0, dy, dx, hi, lo);
-	// Mod 2: smooth motion confidence with an extra anti-comb test in flat areas.
+	// Smooth motion confidence with an extra anti-comb test in flat areas.
 	float weight = smoothstep(0.015f, sensitivity, motion);
 	float comb = (1.0f - smoothstep(0.04f, 0.12f, vertical_diff)) *
 		smoothstep(0.02f, 0.09f, nm_diff(center.rgb, spatial.rgb)) *
 		smoothstep(0.005f, 0.045f, motion);
 	vec4 result = mix(center, spatial, max(weight, comb));
-	if (variant == 2)
-		return result;
 
 	// Predict the missing sample's color one field ahead by extrapolating
 	// the previous opposite-field trend, only where both known rows corroborate it.
@@ -334,8 +323,8 @@ vec4 nm_reconstruct(int variant, bool warming_up, int vpos, int field, vec2 iptr
 	vec3 guarded = clamp(predicted, max(vec3(0.0f, 0.0f, 0.0f), spatial.rgb - 0.12f),
 		min(vec3(1.0f, 1.0f, 1.0f), spatial.rgb + 0.12f));
 	result.rgb = mix(result.rgb, guarded, confidence * 0.85f);
-	// Mod 3 V2: strict pixel-art mode, with no interpolated colors.
-	// Mod 4 V2: preserve discrete colors on edges while retaining smooth gradients.
+	// MADI Edge Sharp: strict pixel-art mode, with no interpolated colors.
+	// MADI Edge Hybrid: preserve discrete colors on edges while retaining smooth gradients.
 	bool strict = variant == 3;
 	vec4 fallback = nm_pixel_spatial(p0, dy, dx, hi, lo, center, strict ? spatial : result, strict);
 
@@ -346,6 +335,7 @@ vec4 nm_reconstruct(int variant, bool warming_up, int vpos, int field, vec2 iptr
 	return nm_compensate(p0, p1, p2, p3, dy, dx, native_scale, hi, lo, old_hi, old_lo, spatial, fallback);
 }
 
+#ifdef ps_main4
 void ps_main4()
 {
 	// we use the contents of the MAD frame buffer to reconstruct the missing lines from the current
@@ -479,6 +469,303 @@ void ps_main4()
 		}
 	}
 }
+#endif // ps_main4
+
+#if defined(ps_main5) || defined(ps_main6)
+// V4-only causal modes. Wide tests nine spatial directions using aligned
+// three-pair support. Symmetric additionally checks a balanced six-tap
+// motion neighborhood across both historical field parities. No future field.
+vec4 nm4_wide_spatial(vec2 p, vec2 dy, float dx, vec4 hi, vec4 lo)
+{
+	vec4 vertical = (hi + lo) * 0.5f;
+	if (nm_diff(hi.rgb, lo.rgb) < 0.025f || p.x < 1.5f * dx || p.x > 1.0f - 1.5f * dx)
+		return vertical;
+
+	vec2 x = vec2(dx, 0.0f);
+	vec4 hl = textureLod(samp0, p - dy - x, 0);
+	vec4 hr = textureLod(samp0, p - dy + x, 0);
+	vec4 ll = textureLod(samp0, p + dy - x, 0);
+	vec4 lr = textureLod(samp0, p + dy + x, 0);
+	float base = (nm_diff(hl.rgb, ll.rgb) + 2.0f * nm_diff(hi.rgb, lo.rgb) + nm_diff(hr.rgb, lr.rgb)) * 0.25f;
+	if (base < 0.035f)
+		return vertical;
+
+	float best = base;
+	float second = 2.0f;
+	vec4 best_color = vertical;
+	vec4 second_color = vertical;
+	bool found = false;
+	// Use texel steps here: dy is one output scanline even when the GS is upscaled.
+	// A wide angle search should not automatically widen at higher render scale.
+	for (int shift = -4; shift <= 4; shift++)
+	{
+		if (shift == 0)
+			continue;
+		float margin = (abs(float(shift)) + 1.5f) * dx;
+		if (p.x < margin || p.x > 1.0f - margin)
+			continue;
+		vec2 d = float(shift) * x;
+		vec4 a = textureLod(samp0, p - dy - d, 0);
+		vec4 b = textureLod(samp0, p + dy + d, 0);
+		float center_cost = nm_diff(a.rgb, b.rgb);
+		float penalty = 0.0025f * abs(float(shift));
+		// Two taps reject weak candidates; the more expensive support test is conditional.
+		if (center_cost > min(0.16f, base + 0.025f) || center_cost * 0.5f + penalty >= base)
+			continue;
+		float side_l = nm_diff(textureLod(samp0, p - dy - d - x, 0).rgb, textureLod(samp0, p + dy + d - x, 0).rgb);
+		float side_r = nm_diff(textureLod(samp0, p - dy - d + x, 0).rgb, textureLod(samp0, p + dy + d + x, 0).rgb);
+		float score = (2.0f * center_cost + side_l + side_r) * 0.25f + penalty;
+		if (score >= base)
+			continue;
+		vec4 color = (a + b) * 0.5f;
+		if (score < best)
+		{
+			if (found)
+			{
+				second = best;
+				second_color = best_color;
+			}
+			best = score;
+			best_color = color;
+			found = true;
+		}
+		else if (score < second)
+		{
+			second = score;
+			second_color = color;
+		}
+	}
+
+	// Do not invent a diagonal when the vertical estimate is competitive.
+	if (!found || best + 0.012f >= base * 0.86f)
+		return vertical;
+	float confidence = smoothstep(0.012f, 0.075f, base - best);
+	if (nm_diff(best_color.rgb, second_color.rgb) > 0.045f)
+		confidence *= smoothstep(0.005f, 0.027f, second - best);
+	return mix(vertical, best_color, confidence);
+}
+
+// Validate a displacement with both sides of both known rows, then demand
+// compatible predictions from the two older opposite-parity fields. The
+// prediction is a sampled color, not an extrapolation into an invented palette.
+vec4 nm4_symmetric_predict(vec2 p0, vec2 p1, vec2 p2, vec2 p3, vec2 dy, float dx, float native_scale,
+	vec4 hi, vec4 lo, vec4 old_hi, vec4 old_lo, vec4 spatial, vec4 fallback)
+{
+	float stride = max(1.0f, floor(native_scale + 0.5f)) * dx;
+	float margin = stride + 0.5f * dx;
+	if (p0.x < margin || p0.x > 1.0f - margin || max(nm_diff(hi.rgb, old_hi.rgb), nm_diff(lo.rgb, old_lo.rgb)) < 0.035f)
+		return fallback;
+
+	vec2 x = vec2(stride, 0.0f);
+	vec4 hl = textureLod(samp0, p0 - dy - x, 0);
+	vec4 hr = textureLod(samp0, p0 - dy + x, 0);
+	vec4 ll = textureLod(samp0, p0 + dy - x, 0);
+	vec4 lr = textureLod(samp0, p0 + dy + x, 0);
+	float texture_detail = max(max(nm_diff(hl.rgb, hr.rgb), nm_diff(ll.rgb, lr.rgb)), nm_diff(hi.rgb, lo.rgb));
+	if (texture_detail < 0.045f)
+		return fallback;
+
+	float zero = (2.0f * (nm_diff(hi.rgb, old_hi.rgb) + nm_diff(lo.rgb, old_lo.rgb)) +
+		nm_diff(hl.rgb, textureLod(samp0, p2 - dy - x, 0).rgb) + nm_diff(hr.rgb, textureLod(samp0, p2 - dy + x, 0).rgb) +
+		nm_diff(ll.rgb, textureLod(samp0, p2 + dy - x, 0).rgb) + nm_diff(lr.rgb, textureLod(samp0, p2 + dy + x, 0).rgb)) * 0.125f;
+	if (zero < 0.035f)
+		return fallback;
+
+	float best = 2.0f;
+	float second = 2.0f;
+	vec4 best_color = fallback;
+	vec4 second_color = fallback;
+	bool found = false;
+	for (int shift = -8; shift <= 8; shift++)
+	{
+		if (shift == 0)
+			continue;
+		vec2 d = float(shift) * x;
+		if (p0.x + 3.0f * d.x < 0.5f * dx || p0.x + 3.0f * d.x > 1.0f - 0.5f * dx ||
+			p0.x + 2.0f * d.x < margin || p0.x + 2.0f * d.x > 1.0f - margin)
+			continue;
+		vec2 q = p2 + 2.0f * d;
+		float rows = nm_diff(hi.rgb, textureLod(samp0, q - dy, 0).rgb) + nm_diff(lo.rgb, textureLod(samp0, q + dy, 0).rgb);
+		if (rows > 0.12f || rows * 0.25f >= zero - 0.02f)
+			continue;
+		// Reject on the opposite field history before the four additional support reads.
+		vec4 prediction = textureLod(samp0, p1 + d, 0);
+		vec4 older = textureLod(samp0, p3 + 3.0f * d, 0);
+		float agreement = nm_diff(prediction.rgb, older.rgb);
+		if (agreement > 0.045f)
+			continue;
+		float side_l = nm_diff(hl.rgb, textureLod(samp0, q - dy - x, 0).rgb) + nm_diff(ll.rgb, textureLod(samp0, q + dy - x, 0).rgb);
+		float side_r = nm_diff(hr.rgb, textureLod(samp0, q - dy + x, 0).rgb) + nm_diff(lr.rgb, textureLod(samp0, q + dy + x, 0).rgb);
+		float cost = (2.0f * rows + side_l + side_r) * 0.125f;
+		if (cost > 0.055f || zero - cost < 0.025f || max(side_l, side_r) > 0.22f)
+			continue;
+		float score = cost + 0.5f * agreement + 0.0007f * abs(float(shift));
+		// A high-confidence motion match can recover thin detail missing from the current field.
+		if (score > 0.025f && nm_diff(prediction.rgb, spatial.rgb) > 0.22f)
+			continue;
+		if (score < best)
+		{
+			if (found)
+			{
+				second = best;
+				second_color = best_color;
+			}
+			best = score;
+			best_color = prediction;
+			found = true;
+		}
+		else if (score < second)
+		{
+			second = score;
+			second_color = prediction;
+		}
+	}
+
+	if (!found || best >= 0.042f)
+		return fallback;
+	if (second - best < 0.012f && nm_diff(best_color.rgb, second_color.rgb) > 0.035f)
+		return fallback;
+	return best_color;
+}
+
+vec4 nm4_reconstruct(int variant, bool warming_up, int vpos, int field, vec2 iptr,
+	vec2 p0, vec2 p1, vec2 p2, vec2 p3, vec2 dy, float sensitivity, float dx, float native_scale)
+{
+	// Current field is copied verbatim; this is never a delayed output field.
+	if ((vpos & 1) == field)
+		return textureLod(samp0, p0, 0);
+	// Never read across a half-height history bank at the top or bottom.
+	if (iptr.y < dy.y || iptr.y > 0.5f - dy.y)
+	{
+		vec2 offset = iptr.y < dy.y ? dy : -dy;
+		vec4 neighbor = textureLod(samp0, p0 + offset, 0);
+		if (warming_up)
+			return neighbor;
+		vec4 previous = textureLod(samp0, p1, 0);
+		if (nm_diff(neighbor.rgb, textureLod(samp0, p2 + offset, 0).rgb) == 0.0f && nm_diff(previous.rgb, textureLod(samp0, p3, 0).rgb) == 0.0f)
+			return previous;
+		return neighbor;
+	}
+
+	vec4 hi = textureLod(samp0, p0 - dy, 0);
+	vec4 lo = textureLod(samp0, p0 + dy, 0);
+	if (warming_up)
+		return nm4_wide_spatial(p0, dy, dx, hi, lo);
+
+	vec4 center = textureLod(samp0, p1, 0);
+	vec4 old_hi = textureLod(samp0, p2 - dy, 0);
+	vec4 old_lo = textureLod(samp0, p2 + dy, 0);
+	vec4 old_center = textureLod(samp0, p3, 0);
+	float mh = nm_diff(hi.rgb, old_hi.rgb);
+	float ml = nm_diff(lo.rgb, old_lo.rgb);
+	float mc = nm_diff(center.rgb, old_center.rgb);
+	float motion = max(max(mh, ml), mc);
+	if (motion == 0.0f)
+		return center;
+
+	vec4 spatial = nm4_wide_spatial(p0, dy, dx, hi, lo);
+	bool symmetric = variant == 6;
+	// Only in the uncertain range, reinforce motion supported on both horizontal sides.
+	// Preserve an isolated static pixel and avoid an extra detector pass on obvious motion.
+	if (symmetric && motion < sensitivity && p0.x >= 1.5f * dx && p0.x <= 1.0f - 1.5f * dx)
+	{
+		vec2 x = vec2(dx, 0.0f);
+		float left = max(max(nm_diff(textureLod(samp0, p0 - dy - x, 0).rgb, textureLod(samp0, p2 - dy - x, 0).rgb),
+			nm_diff(textureLod(samp0, p0 + dy - x, 0).rgb, textureLod(samp0, p2 + dy - x, 0).rgb)),
+			nm_diff(textureLod(samp0, p1 - x, 0).rgb, textureLod(samp0, p3 - x, 0).rgb));
+		float right = max(max(nm_diff(textureLod(samp0, p0 - dy + x, 0).rgb, textureLod(samp0, p2 - dy + x, 0).rgb),
+			nm_diff(textureLod(samp0, p0 + dy + x, 0).rgb, textureLod(samp0, p2 + dy + x, 0).rgb)),
+			nm_diff(textureLod(samp0, p1 + x, 0).rgb, textureLod(samp0, p3 + x, 0).rgb));
+		motion = max(motion, 0.75f * min(left, right));
+	}
+
+	float weight = smoothstep(0.012f, max(0.04f, sensitivity), motion);
+	float comb = (1.0f - smoothstep(0.035f, 0.12f, nm_diff(hi.rgb, lo.rgb))) *
+		smoothstep(0.025f, 0.095f, nm_diff(center.rgb, spatial.rgb)) * smoothstep(0.006f, 0.035f, motion);
+	vec4 fallback = mix(center, spatial, max(weight, comb));
+	// If a moving high-contrast edge is still blended ambiguously, re-use the
+	// tested V3 locally-flat pixel-color guard. Confident wide edges are left alone.
+	if (motion >= sensitivity && nm_diff(hi.rgb, lo.rgb) > 0.06f &&
+		min(nm_diff(spatial.rgb, hi.rgb), nm_diff(spatial.rgb, lo.rgb)) > 0.035f)
+		fallback = nm_pixel_spatial(p0, dy, dx, hi, lo, center, fallback, false);
+	// No costly prediction for weak motion. Wide uses the existing V3 search;
+	// Symmetric adds a stricter, balanced neighborhood test.
+	if (motion < 0.035f)
+		return fallback;
+	if (!symmetric)
+		return nm_compensate(p0, p1, p2, p3, dy, dx, native_scale, hi, lo, old_hi, old_lo, spatial, fallback);
+	return nm4_symmetric_predict(p0, p1, p2, p3, dy, dx, native_scale, hi, lo, old_hi, old_lo, spatial, fallback);
+}
+
+vec4 nm4_entry(int variant)
+{
+	// we use the contents of the MAD frame buffer to reconstruct the missing lines from the current
+	// field.
+
+	const int code = int(ZrH.x);
+	const int idx = code & 3;
+	const int   bank         = idx >> 1;                           // current bank
+	const int   field        = idx & 1;                            // current field
+	const int   vpos         = int(gl_FragCoord.y);                // vertical position of destination texture
+	const float sensitivity  = ZrH.w;                              // passed from CPU, higher values mean more likely to use weave
+	const vec3  motion_thr   = vec3(1.0, 1.0, 1.0) * sensitivity;  //
+	const vec2  bofs         = vec2(0.0f, 0.5f);                   // position of the bank 1 relative to source texture size
+	const vec2  vscale       = vec2(1.0f, 0.5f);                   // scaling factor from source to destination texture
+	const vec2  lofs         = vec2(0.0f, ZrH.y) * vscale;         // distance between two adjacent lines relative to source texture size
+	const vec2  iptr         = v_tex * vscale;                     // pointer to the current pixel in the source texture
+
+	vec2 p_t0; // pointer to current pixel (missing or not) from most recent frame
+	vec2 p_t1; // pointer to current pixel (missing or not) from one frame back
+	vec2 p_t2; // pointer to current pixel (missing or not) from two frames back
+	vec2 p_t3; // pointer to current pixel (missing or not) from three frames back
+
+	switch (idx)
+	{
+		case 1:
+			p_t0 = iptr;
+			p_t1 = iptr;
+			p_t2 = iptr + bofs;
+			p_t3 = iptr + bofs;
+			break;
+		case 2:
+			p_t0 = iptr + bofs;
+			p_t1 = iptr;
+			p_t2 = iptr;
+			p_t3 = iptr + bofs;
+			break;
+		case 3:
+			p_t0 = iptr + bofs;
+			p_t1 = iptr + bofs;
+			p_t2 = iptr;
+			p_t3 = iptr;
+			break;
+		default:
+			p_t0 = iptr;
+			p_t1 = iptr + bofs;
+			p_t2 = iptr + bofs;
+			p_t3 = iptr;
+			break;
+	}
+
+	return nm4_reconstruct(variant, (code & 32) != 0, vpos, field, iptr,
+		p_t0, p_t1, p_t2, p_t3, lofs, sensitivity, 1.0f / float(textureSize(samp0, 0).x), ZrH.z);
+}
+
+#ifdef ps_main5
+void ps_main5()
+{
+	o_col0 = nm4_entry(5);
+}
+#endif
+
+#ifdef ps_main6
+void ps_main6()
+{
+	o_col0 = nm4_entry(6);
+}
+#endif
+#endif // V4 advanced modes
+
 #endif
 
 #endif

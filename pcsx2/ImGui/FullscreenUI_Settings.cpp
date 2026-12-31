@@ -3144,12 +3144,12 @@ void FullscreenUI::DrawGraphicsDisplaySettings(SettingsInterface* bsi)
 		FSUI_NSTR("Blend (Bottom Field First, Merge 2 Fields)"),
 		FSUI_NSTR("Adaptive (Top Field First)"),
 		FSUI_NSTR("Adaptive (Bottom Field First)"),
-		FSUI_NSTR("New Mod 1"),
-		FSUI_NSTR("New Mod 2"),
-		FSUI_NSTR("New Mod 3"),
-		FSUI_NSTR("New Mod 4"),
+		FSUI_NSTR("MADI Edge Sharp"),
+		FSUI_NSTR("MADI Edge Hybrid"),
+		FSUI_NSTR("MADI Edge Wide"),
+		FSUI_NSTR("MADI Edge Symmetric"),
 	};
-	static_assert(std::size(s_deinterlacing_options) == static_cast<size_t>(GSInterlaceMode::Count));
+	static_assert(std::size(s_deinterlacing_options) == GS_INTERLACE_MENU_COUNT);
 
 	BeginMenuButtons();
 
@@ -3164,10 +3164,40 @@ void FullscreenUI::DrawGraphicsDisplaySettings(SettingsInterface* bsi)
 	DrawStringListSetting(bsi, FSUI_ICONSTR(ICON_FA_VIDEO, "FMV Aspect Ratio Override"),
 		FSUI_CSTR("Selects the aspect ratio for display when a FMV is detected as playing."), "EmuCore/GS", "FMVAspectRatioSwitch",
 		"Off", s_fmv_aspect_ratio_names, Pcsx2Config::GSOptions::FMVAspectRatioSwitchNames, std::size(s_fmv_aspect_ratio_names), true);
-	DrawIntListSetting(bsi, FSUI_ICONSTR(ICON_FA_TV, "Deinterlacing"),
-		FSUI_CSTR("Determines the deinterlacing method to be used on the interlaced screen of the emulated console.\nAutomatic should be able to correctly deinterlace most games, but if you see visibly shaky graphics, try one of the other options."), "EmuCore/GS",
-		"deinterlace_mode", static_cast<int>(GSInterlaceMode::Automatic), s_deinterlacing_options, std::size(s_deinterlacing_options),
-		true);
+	{
+		const bool game_settings = IsEditingGameSettings(bsi);
+		const std::optional<int> value = bsi->GetOptionalIntValue("EmuCore/GS", "deinterlace_mode",
+			game_settings ? std::nullopt : std::optional<int>(static_cast<int>(GSInterlaceMode::Automatic)));
+		const int index = value.has_value() ? GSInterlaceModeToMenuIndex(NormalizeGSInterlaceMode(value.value())) : -1;
+		const char* value_text = index >= 0 ? Host::TranslateToCString(TR_CONTEXT, s_deinterlacing_options[index]) :
+			FSUI_CSTR("Use Global Setting");
+		const IconStackString<256> title(ICON_FA_TV, "Deinterlacing");
+		if (MenuButtonWithValue(title.c_str(),
+				FSUI_CSTR("Determines the deinterlacing method to be used on the interlaced screen of the emulated console.\nAutomatic should be able to correctly deinterlace most games, but if you see visibly shaky graphics, try one of the other options."),
+				value_text))
+		{
+			ImGuiFullscreen::ChoiceDialogOptions choices;
+			choices.reserve(GS_INTERLACE_MENU_COUNT + (game_settings ? 1 : 0));
+			if (game_settings)
+				choices.emplace_back(FSUI_STR("Use Global Setting"), !value.has_value());
+			for (int i = 0; i < GS_INTERLACE_MENU_COUNT; i++)
+				choices.emplace_back(Host::TranslateToString(TR_CONTEXT, s_deinterlacing_options[i]), i == index);
+			OpenChoiceDialog(title.c_str(), false, std::move(choices), [game_settings](s32 choice, const std::string&, bool) {
+				if (choice >= 0)
+				{
+					auto lock = Host::GetSettingsLock();
+					SettingsInterface* settings = GetEditingSettingsInterface(game_settings);
+					if (game_settings && choice == 0)
+						settings->DeleteValue("EmuCore/GS", "deinterlace_mode");
+					else
+						settings->SetIntValue("EmuCore/GS", "deinterlace_mode",
+							static_cast<int>(GSInterlaceModeFromMenuIndex(choice - (game_settings ? 1 : 0))));
+					SetSettingsChanged(settings);
+				}
+				CloseChoiceDialog();
+			});
+		}
+	}
 	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_TV, "Disable Interlace Offset"),
 		FSUI_CSTR("Disables interlacing offset which may reduce blurring in some situations."), "EmuCore/GS",
 		"disable_interlace_offset", false);
@@ -7008,10 +7038,10 @@ TRANSLATE_NOOP("FullscreenUI", "Blend (Top Field First, Merge 2 Fields)");
 TRANSLATE_NOOP("FullscreenUI", "Blend (Bottom Field First, Merge 2 Fields)");
 TRANSLATE_NOOP("FullscreenUI", "Adaptive (Top Field First)");
 TRANSLATE_NOOP("FullscreenUI", "Adaptive (Bottom Field First)");
-TRANSLATE_NOOP("FullscreenUI", "New Mod 1");
-TRANSLATE_NOOP("FullscreenUI", "New Mod 2");
-TRANSLATE_NOOP("FullscreenUI", "New Mod 3");
-TRANSLATE_NOOP("FullscreenUI", "New Mod 4");
+TRANSLATE_NOOP("FullscreenUI", "MADI Edge Sharp");
+TRANSLATE_NOOP("FullscreenUI", "MADI Edge Hybrid");
+TRANSLATE_NOOP("FullscreenUI", "MADI Edge Wide");
+TRANSLATE_NOOP("FullscreenUI", "MADI Edge Symmetric");
 TRANSLATE_NOOP("FullscreenUI", "Nearest");
 TRANSLATE_NOOP("FullscreenUI", "Bilinear (Forced)");
 TRANSLATE_NOOP("FullscreenUI", "Bilinear (PS2)");

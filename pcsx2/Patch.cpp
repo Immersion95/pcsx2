@@ -859,7 +859,7 @@ bool Patch::ReloadPatchAffectingOptions()
 		}
 	}
 	EmuConfig.GS.AspectRatio = new_ar;
-	EmuConfig.GS.InterlaceMode = static_cast<GSInterlaceMode>(Host::GetIntSettingValue(
+	EmuConfig.GS.InterlaceMode = NormalizeGSInterlaceMode(Host::GetIntSettingValue(
 		"EmuCore/GS", "deinterlace_mode", static_cast<int>(Pcsx2Config::GSOptions::DEFAULT_INTERLACE_MODE)));
 
 	ApplyPatchSettingOverrides();
@@ -993,7 +993,7 @@ void Patch::PatchFunc::gsinterlacemode(PatchGroup* group, const std::string_view
 		return;
 	}
 
-	group->override_interlace_mode = static_cast<GSInterlaceMode>(interlace_mode.value());
+	group->override_interlace_mode = NormalizeGSInterlaceMode(interlace_mode.value());
 }
 
 void Patch::PatchFunc::dpatch(PatchGroup* group, const std::string_view cmd, const std::string_view param)

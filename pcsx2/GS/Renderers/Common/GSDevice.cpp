@@ -1034,7 +1034,7 @@ void GSDevice::Merge(GSTexture* sTex[3], GSVector4* sRect, GSVector4* dRect, con
 void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffset, float render_scale)
 {
 	static int bufIdx = 0;
-	if (mode < 4 || mode > 7)
+	if (mode < 6 || mode > 9)
 		ResetExperimentalMADHistory();
 	float offset = yoffset * static_cast<float>(field);
 	offset = GSConfig.DisableInterlaceOffset ? 0.0f : offset;
@@ -1056,10 +1056,11 @@ void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffse
 				dRect.w -= half_size;
 		}
 
-		// ZrH.z is unused by MAD reconstruction. Sharp Mods 3 and 4 use it as
+		// ZrH.z is unused by MAD reconstruction. The MADI Edge modes use it as
 		// the source upscale, so motion search stays meaningful at higher resolutions.
 		const int variant = (bufIdx >> 2) & 7;
-		const float height_or_scale = (shader == ShaderInterlace::MAD_RECONSTRUCT && (variant == 3 || variant == 4)) ?
+		const float height_or_scale = ((shader == ShaderInterlace::MAD_RECONSTRUCT || shader == ShaderInterlace::MAD_RECONSTRUCT_WIDE ||
+			shader == ShaderInterlace::MAD_RECONSTRUCT_SYMMETRIC) && (variant >= 3 && variant <= 6)) ?
 			std::clamp(render_scale, 1.0f, 10.0f) : ds.y;
 		const InterlaceConstantBuffer cb = {
 			GSVector4(static_cast<float>(bufIdx), 1.0f / ds.y, height_or_scale, MAD_SENSITIVITY)
@@ -1090,10 +1091,10 @@ void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffse
 			m_current = m_blend;
 			break;
 		case 3: // FastMAD Motion Adaptive Deinterlacing
-		case 4: // New Mod 1
-		case 5: // New Mod 2
-		case 6: // New Mod 3
-		case 7: // New Mod 4
+		case 6: // MADI Edge Sharp
+		case 7: // MADI Edge Hybrid
+		case 8: // MADI Edge Wide
+		case 9: // MADI Edge Symmetric
 		{
 			const bool experimental = (mode != 3);
 			if (experimental && (!m_mad || m_mad->GetWidth() != ds.x ||
@@ -1135,7 +1136,9 @@ void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffse
 				if (m_experimental_mad_fields < 4)
 					reconstruct_idx |= 32;
 			}
-			do_interlace(m_mad, m_weavebob, ShaderInterlace::MAD_RECONSTRUCT, Nearest, 0, reconstruct_idx);
+			const ShaderInterlace reconstruct_shader = mode == 8 ? ShaderInterlace::MAD_RECONSTRUCT_WIDE :
+				(mode == 9 ? ShaderInterlace::MAD_RECONSTRUCT_SYMMETRIC : ShaderInterlace::MAD_RECONSTRUCT);
+			do_interlace(m_mad, m_weavebob, reconstruct_shader, Nearest, 0, reconstruct_idx);
 			m_current = m_weavebob;
 			break;
 		}

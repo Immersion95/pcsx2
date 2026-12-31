@@ -99,6 +99,8 @@ enum class ShaderInterlace
 	BLEND = 2,
 	MAD_BUFFER = 3,
 	MAD_RECONSTRUCT = 4,
+	MAD_RECONSTRUCT_WIDE = 5,
+	MAD_RECONSTRUCT_SYMMETRIC = 6,
 	Count
 };
 
@@ -1485,7 +1487,7 @@ private:
 	static const std::array<HWBlend, 3*3*3*3> m_blendMap;
 
 protected:
-	static constexpr int NUM_INTERLACE_SHADERS = 5;
+	static constexpr int NUM_INTERLACE_SHADERS = static_cast<int>(ShaderInterlace::Count);
 	static constexpr float MAD_SENSITIVITY = 0.08f;
 	static constexpr u32 MAX_POOLED_TARGETS = 300;
 	static constexpr u32 MAX_TARGET_AGE = 20;

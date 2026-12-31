@@ -825,12 +825,12 @@ void GSgetTitleStats(std::string& info)
 {
 	static constexpr const char* deinterlace_modes[] = {
 		"Automatic", "None", "Weave tff", "Weave bff", "Bob tff", "Bob bff", "Blend tff", "Blend bff", "Adaptive tff", "Adaptive bff",
-		"New Mod 1", "New Mod 2", "New Mod 3", "New Mod 4"};
-	static_assert(std::size(deinterlace_modes) == static_cast<size_t>(GSInterlaceMode::Count));
+		"MADI Edge Sharp", "MADI Edge Hybrid", "MADI Edge Wide", "MADI Edge Symmetric"};
+	static_assert(std::size(deinterlace_modes) == GS_INTERLACE_MENU_COUNT);
 
 	const char* api_name = GSDevice::RenderAPIToString(g_gs_device->GetRenderAPI());
 	const char* hw_sw_name = (GSCurrentRenderer == GSRendererType::Null) ? " Null" : (GSIsHardwareRenderer() ? " HW" : " SW");
-	const char* deinterlace_mode = deinterlace_modes[static_cast<int>(GSConfig.InterlaceMode)];
+	const char* deinterlace_mode = deinterlace_modes[GSInterlaceModeToMenuIndex(GSConfig.InterlaceMode)];
 
 	const char* interlace_mode = ReportInterlaceMode();
 	const char* video_mode = ReportVideoMode();
@@ -1330,7 +1330,7 @@ BEGIN_HOTKEY_LIST(g_gs_hotkeys){"Screenshot", TRANSLATE_NOOP("Hotkeys", "Graphic
 			if (pressed)
 				return;
 
-			static constexpr std::array<const char*, static_cast<int>(GSInterlaceMode::Count)> option_names = {{
+			static constexpr std::array<const char*, GS_INTERLACE_MENU_COUNT> option_names = {{
 				TRANSLATE_NOOP("Hotkeys", "Automatic"),
 				TRANSLATE_NOOP("Hotkeys", "Off"),
 				TRANSLATE_NOOP("Hotkeys", "Weave (Top Field First)"),
@@ -1341,17 +1341,17 @@ BEGIN_HOTKEY_LIST(g_gs_hotkeys){"Screenshot", TRANSLATE_NOOP("Hotkeys", "Graphic
 				TRANSLATE_NOOP("Hotkeys", "Blend (Bottom Field First)"),
 				TRANSLATE_NOOP("Hotkeys", "Adaptive (Top Field First)"),
 				TRANSLATE_NOOP("Hotkeys", "Adaptive (Bottom Field First)"),
-				TRANSLATE_NOOP("Hotkeys", "New Mod 1"),
-				TRANSLATE_NOOP("Hotkeys", "New Mod 2"),
-				TRANSLATE_NOOP("Hotkeys", "New Mod 3"),
-				TRANSLATE_NOOP("Hotkeys", "New Mod 4"),
+				TRANSLATE_NOOP("Hotkeys", "MADI Edge Sharp"),
+				TRANSLATE_NOOP("Hotkeys", "MADI Edge Hybrid"),
+				TRANSLATE_NOOP("Hotkeys", "MADI Edge Wide"),
+				TRANSLATE_NOOP("Hotkeys", "MADI Edge Symmetric"),
 			}};
 
-			const GSInterlaceMode new_mode = static_cast<GSInterlaceMode>(
-				(static_cast<s32>(EmuConfig.GS.InterlaceMode) + 1) % static_cast<s32>(GSInterlaceMode::Count));
+			const int next_index = (GSInterlaceModeToMenuIndex(EmuConfig.GS.InterlaceMode) + 1) % GS_INTERLACE_MENU_COUNT;
+			const GSInterlaceMode new_mode = GSInterlaceModeFromMenuIndex(next_index);
 			Host::AddKeyedOSDMessage("CycleInterlaceMode",
 				fmt::format(
-					TRANSLATE_FS("Hotkeys", "Deinterlace mode set to '{}'."), option_names[static_cast<s32>(new_mode)]),
+					TRANSLATE_FS("Hotkeys", "Deinterlace mode set to '{}'."), option_names[next_index]),
 				Host::OSD_QUICK_DURATION);
 
 			EmuConfig.GS.InterlaceMode = new_mode;

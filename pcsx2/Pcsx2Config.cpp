@@ -1047,7 +1047,8 @@ void Pcsx2Config::GSOptions::LoadSave(SettingsWrapper& wrap)
 	SettingsWrapBitBool(EnableAudioCaptureParameters);
 
 	SettingsWrapIntEnumEx(LinearPresent, "linear_present_mode");
-	SettingsWrapIntEnumEx(InterlaceMode, "deinterlace_mode");
+	InterlaceMode = NormalizeGSInterlaceMode(wrap.EntryBitfield(CURRENT_SETTINGS_SECTION, "deinterlace_mode",
+		static_cast<int>(InterlaceMode), static_cast<int>(InterlaceMode)));
 
 	SettingsWrapEntry(OsdScale);
 	SettingsWrapEntry(OsdMargin);
