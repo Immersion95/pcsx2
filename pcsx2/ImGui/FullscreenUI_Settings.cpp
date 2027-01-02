@@ -3148,6 +3148,7 @@ void FullscreenUI::DrawGraphicsDisplaySettings(SettingsInterface* bsi)
 		FSUI_NSTR("MADI Edge Hybrid"),
 		FSUI_NSTR("MADI Edge Wide"),
 		FSUI_NSTR("MADI Edge Symmetric"),
+		FSUI_NSTR("MADI Edge Motion"),
 	};
 	static_assert(std::size(s_deinterlacing_options) == GS_INTERLACE_MENU_COUNT);
 
@@ -7042,6 +7043,7 @@ TRANSLATE_NOOP("FullscreenUI", "MADI Edge Sharp");
 TRANSLATE_NOOP("FullscreenUI", "MADI Edge Hybrid");
 TRANSLATE_NOOP("FullscreenUI", "MADI Edge Wide");
 TRANSLATE_NOOP("FullscreenUI", "MADI Edge Symmetric");
+TRANSLATE_NOOP("FullscreenUI", "MADI Edge Motion");
 TRANSLATE_NOOP("FullscreenUI", "Nearest");
 TRANSLATE_NOOP("FullscreenUI", "Bilinear (Forced)");
 TRANSLATE_NOOP("FullscreenUI", "Bilinear (PS2)");

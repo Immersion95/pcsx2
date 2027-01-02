@@ -305,6 +305,7 @@ enum class GSInterlaceMode : u8
 	MADIEdgeHybrid = 13,
 	MADIEdgeWide = 14,
 	MADIEdgeSymmetric = 15,
+	MADIEdgeMotion = 16,
 	Count
 };
 

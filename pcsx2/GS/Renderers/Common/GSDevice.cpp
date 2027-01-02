@@ -1034,7 +1034,7 @@ void GSDevice::Merge(GSTexture* sTex[3], GSVector4* sRect, GSVector4* dRect, con
 void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffset, float render_scale)
 {
 	static int bufIdx = 0;
-	if (mode < 6 || mode > 9)
+	if (mode < 6 || mode > 10)
 		ResetExperimentalMADHistory();
 	float offset = yoffset * static_cast<float>(field);
 	offset = GSConfig.DisableInterlaceOffset ? 0.0f : offset;
@@ -1060,7 +1060,7 @@ void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffse
 		// the source upscale, so motion search stays meaningful at higher resolutions.
 		const int variant = (bufIdx >> 2) & 7;
 		const float height_or_scale = ((shader == ShaderInterlace::MAD_RECONSTRUCT || shader == ShaderInterlace::MAD_RECONSTRUCT_WIDE ||
-			shader == ShaderInterlace::MAD_RECONSTRUCT_SYMMETRIC) && (variant >= 3 && variant <= 6)) ?
+			shader == ShaderInterlace::MAD_RECONSTRUCT_SYMMETRIC || shader == ShaderInterlace::MAD_RECONSTRUCT_MOTION) && (variant >= 3 && variant <= 7)) ?
 			std::clamp(render_scale, 1.0f, 10.0f) : ds.y;
 		const InterlaceConstantBuffer cb = {
 			GSVector4(static_cast<float>(bufIdx), 1.0f / ds.y, height_or_scale, MAD_SENSITIVITY)
@@ -1095,6 +1095,7 @@ void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffse
 		case 7: // MADI Edge Hybrid
 		case 8: // MADI Edge Wide
 		case 9: // MADI Edge Symmetric
+		case 10: // MADI Edge Motion
 		{
 			const bool experimental = (mode != 3);
 			if (experimental && (!m_mad || m_mad->GetWidth() != ds.x ||
@@ -1137,7 +1138,8 @@ void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffse
 					reconstruct_idx |= 32;
 			}
 			const ShaderInterlace reconstruct_shader = mode == 8 ? ShaderInterlace::MAD_RECONSTRUCT_WIDE :
-				(mode == 9 ? ShaderInterlace::MAD_RECONSTRUCT_SYMMETRIC : ShaderInterlace::MAD_RECONSTRUCT);
+				(mode == 9 ? ShaderInterlace::MAD_RECONSTRUCT_SYMMETRIC :
+					(mode == 10 ? ShaderInterlace::MAD_RECONSTRUCT_MOTION : ShaderInterlace::MAD_RECONSTRUCT));
 			do_interlace(m_mad, m_weavebob, reconstruct_shader, Nearest, 0, reconstruct_idx);
 			m_current = m_weavebob;
 			break;

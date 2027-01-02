@@ -295,6 +295,11 @@
        <string>MADI Edge Symmetric</string>
       </property>
      </item>
+     <item>
+      <property name="text">
+       <string>MADI Edge Motion</string>
+      </property>
+     </item>
     </widget>
    </item>
    <item row="5" column="1">

@@ -165,7 +165,7 @@ bool GSRenderer::Merge(int field)
 	// FFMD (half frames) requires blend deinterlacing, so automatically use that. Same when SCANMSK is used but not blended in the merge circuit (Alpine Racer 3).
 	if (GSConfig.InterlaceMode != GSInterlaceMode::Automatic || (!game_deinterlacing && !m_regs->SMODE2.FFMD && !scanmask_frame))
 	{
-		if (GSConfig.InterlaceMode >= GSInterlaceMode::MADIEdgeSharp && GSConfig.InterlaceMode <= GSInterlaceMode::MADIEdgeSymmetric)
+		if (GSConfig.InterlaceMode >= GSInterlaceMode::MADIEdgeSharp && GSConfig.InterlaceMode <= GSInterlaceMode::MADIEdgeMotion)
 		{
 			// Experimental variants use the same field order as AdaptiveTFF.
 			mode = 6 + static_cast<int>(GSConfig.InterlaceMode) - static_cast<int>(GSInterlaceMode::MADIEdgeSharp);

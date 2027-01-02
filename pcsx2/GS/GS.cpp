@@ -825,7 +825,7 @@ void GSgetTitleStats(std::string& info)
 {
 	static constexpr const char* deinterlace_modes[] = {
 		"Automatic", "None", "Weave tff", "Weave bff", "Bob tff", "Bob bff", "Blend tff", "Blend bff", "Adaptive tff", "Adaptive bff",
-		"MADI Edge Sharp", "MADI Edge Hybrid", "MADI Edge Wide", "MADI Edge Symmetric"};
+		"MADI Edge Sharp", "MADI Edge Hybrid", "MADI Edge Wide", "MADI Edge Symmetric", "MADI Edge Motion"};
 	static_assert(std::size(deinterlace_modes) == GS_INTERLACE_MENU_COUNT);
 
 	const char* api_name = GSDevice::RenderAPIToString(g_gs_device->GetRenderAPI());
@@ -1345,6 +1345,7 @@ BEGIN_HOTKEY_LIST(g_gs_hotkeys){"Screenshot", TRANSLATE_NOOP("Hotkeys", "Graphic
 				TRANSLATE_NOOP("Hotkeys", "MADI Edge Hybrid"),
 				TRANSLATE_NOOP("Hotkeys", "MADI Edge Wide"),
 				TRANSLATE_NOOP("Hotkeys", "MADI Edge Symmetric"),
+				TRANSLATE_NOOP("Hotkeys", "MADI Edge Motion"),
 			}};
 
 			const int next_index = (GSInterlaceModeToMenuIndex(EmuConfig.GS.InterlaceMode) + 1) % GS_INTERLACE_MENU_COUNT;

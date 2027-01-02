@@ -736,4 +736,292 @@ void ps_main6()
 	SV_Target0 = nm4_entry(6);
 }
 
+
+// V5: causal mixed-resolution motion reconstruction.
+// Exact repeated native-pixel pairs are evidence of a doubled sprite, not
+// permission to synthesize intermediate palette colors. Needs real-game testing.
+int nm5_pair_pattern(vec2 p, vec2 x, vec4 c)
+{
+	vec4 l = textureLod(TextureSampler, p - x, 0);
+	vec4 r = textureLod(TextureSampler, p + x, 0);
+	bool left = nm_diff(c.rgb, l.rgb) <= 0.008f;
+	bool right = nm_diff(c.rgb, r.rgb) <= 0.008f;
+	if (!left && !right)
+		return 0;
+	vec4 l2 = textureLod(TextureSampler, p - 2.0f * x, 0);
+	vec4 r2 = textureLod(TextureSampler, p + 2.0f * x, 0);
+	// A repeated lattice must have a real color boundary. A single supported
+	// boundary is weak evidence; two independent boundaries make it strong.
+	// 1/2 = weak left/right phase, 3/4 = strong left/right phase.
+	if (left && nm_diff(r.rgb, r2.rgb) <= 0.008f &&
+		nm_diff(l2.rgb, textureLod(TextureSampler, p - 3.0f * x, 0).rgb) <= 0.008f)
+	{
+		int edges = int(nm_diff(l.rgb, l2.rgb) > 0.025f) + int(nm_diff(c.rgb, r.rgb) > 0.025f);
+		if (edges != 0)
+			return edges == 2 ? 3 : 1;
+	}
+	if (right && nm_diff(l.rgb, l2.rgb) <= 0.008f &&
+		nm_diff(r2.rgb, textureLod(TextureSampler, p + 3.0f * x, 0).rgb) <= 0.008f)
+	{
+		int edges = int(nm_diff(l.rgb, c.rgb) > 0.025f) + int(nm_diff(r.rgb, r2.rgb) > 0.025f);
+		if (edges != 0)
+			return edges == 2 ? 4 : 2;
+	}
+	return 0;
+}
+
+bool nm5_block_edge(vec2 p, vec2 dy, float dx, float native_scale, vec4 hi, vec4 lo)
+{
+	vec2 x = vec2(max(1.0f, floor(native_scale + 0.5f)) * dx, 0.0f);
+	if (p.x < 3.5f * x.x || p.x > 1.0f - 3.5f * x.x)
+		return false;
+	int a = nm5_pair_pattern(p - dy, x, hi);
+	int b = nm5_pair_pattern(p + dy, x, lo);
+	// Two rows supporting the same phase need at least one transition each.
+	if (a != 0 && b != 0)
+		return (a & 1) == (b & 1);
+	// One row may contain the sprite while the other contains the backdrop.
+	// In that case demand two transitions and matching duplicated support.
+	if (a >= 3)
+		return nm_diff(lo.rgb, textureLod(TextureSampler, p + dy + (a == 3 ? -x : x), 0).rgb) <= 0.008f;
+	if (b >= 3)
+		return nm_diff(hi.rgb, textureLod(TextureSampler, p - dy + (b == 3 ? -x : x), 0).rgb) <= 0.008f;
+	return false;
+}
+
+vec4 nm5_palette_choice(int field, vec4 hi, vec4 lo, vec4 history, bool have_history)
+{
+	// A strongly supported temporal color may choose the opposite row; otherwise
+	// use the even-aligned 2x row convention. Never average distinct sprite colors.
+	if (have_history)
+	{
+		float h = nm_diff(hi.rgb, history.rgb);
+		float l = nm_diff(lo.rgb, history.rgb);
+		if (min(h, l) <= 0.008f && abs(h - l) > 0.035f)
+			return h < l ? hi : lo;
+	}
+	return field == 0 ? hi : lo;
+}
+
+// Causal block matching, using only t0/t-1/t-2/t-3. Vertical candidate offsets
+// are EVEN output lines, so each history sample belongs to the correct parity.
+// Odd-line motion is handled by the spatial fallback, not an invalid read.
+vec4 nm5_predict(vec2 iptr, vec2 p0, vec2 p1, vec2 p2, vec2 p3, vec2 dy, float dx, float native_scale,
+	vec4 hi, vec4 lo, vec4 old_hi, vec4 old_lo, vec4 spatial, vec4 fallback, bool blocks)
+{
+	float scale = max(1.0f, floor(native_scale + 0.5f));
+	vec2 x = vec2(scale * dx, 0.0f);
+	float margin = x.x + 0.5f * dx;
+	if (p0.x < margin || p0.x > 1.0f - margin ||
+		max(nm_diff(hi.rgb, old_hi.rgb), nm_diff(lo.rgb, old_lo.rgb)) < 0.035f)
+		return fallback;
+	vec4 hl = textureLod(TextureSampler, p0 - dy - x, 0);
+	vec4 hr = textureLod(TextureSampler, p0 - dy + x, 0);
+	vec4 ll = textureLod(TextureSampler, p0 + dy - x, 0);
+	vec4 lr = textureLod(TextureSampler, p0 + dy + x, 0);
+	if (max(max(nm_diff(hl.rgb, hr.rgb), nm_diff(ll.rgb, lr.rgb)), nm_diff(hi.rgb, lo.rgb)) < 0.045f)
+		return fallback;
+
+	float zero = (2.0f * (nm_diff(hi.rgb, old_hi.rgb) + nm_diff(lo.rgb, old_lo.rgb)) +
+		nm_diff(hl.rgb, textureLod(TextureSampler, p2 - dy - x, 0).rgb) +
+		nm_diff(hr.rgb, textureLod(TextureSampler, p2 - dy + x, 0).rgb) +
+		nm_diff(ll.rgb, textureLod(TextureSampler, p2 + dy - x, 0).rgb) +
+		nm_diff(lr.rgb, textureLod(TextureSampler, p2 + dy + x, 0).rgb)) * 0.125f;
+	if (zero < 0.035f)
+		return fallback;
+
+	float best = 2.0f;
+	float second = 2.0f;
+	vec4 best_color = fallback;
+	vec4 second_color = fallback;
+	bool found = false;
+	// 16 horizontal vectors; then 18 near vertical/diagonal vectors at
+	// +/-2 native lines and 10 sparser vectors at +/-4 native lines.
+	for (int k = 0; k < 44; k++)
+	{
+		int sx = 0;
+		int sy = 0;
+		if (k < 16)
+			sx = k < 8 ? k - 8 : k - 7;
+		else
+		{
+			// A nearly exact horizontal match needs no additional work.
+			if (k == 16 && found && best < 0.006f &&
+				(second - best >= 0.012f || nm_diff(best_color.rgb, second_color.rgb) <= 0.035f))
+				break;
+			if (k < 34)
+			{
+				sy = k < 25 ? -2 : 2;
+				sx = (k - 16) % 9 - 4;
+			}
+			else
+			{
+				sy = k < 39 ? -4 : 4;
+				sx = 2 * ((k - 34) % 5 - 2);
+			}
+		}
+		vec2 d = vec2(float(sx) * x.x, float(sy) * scale * dy.y);
+		float qx = p0.x + 2.0f * d.x;
+		float qy = iptr.y + 2.0f * d.y;
+		// Bounds in the LOCAL half-height bank. Do not accidentally cross banks.
+		if (qx < margin || qx > 1.0f - margin || qy < 1.5f * dy.y || qy > 0.5f - 1.5f * dy.y ||
+			p0.x + d.x < 0.5f * dx || p0.x + d.x > 1.0f - 0.5f * dx ||
+			p0.x + 3.0f * d.x < 0.5f * dx || p0.x + 3.0f * d.x > 1.0f - 0.5f * dx ||
+			iptr.y + d.y < 0.5f * dy.y || iptr.y + d.y > 0.5f - 0.5f * dy.y ||
+			iptr.y + 3.0f * d.y < 0.5f * dy.y || iptr.y + 3.0f * d.y > 0.5f - 0.5f * dy.y)
+			continue;
+
+		vec2 q = p2 + 2.0f * d;
+		float rows = nm_diff(hi.rgb, textureLod(TextureSampler, q - dy, 0).rgb) +
+			nm_diff(lo.rgb, textureLod(TextureSampler, q + dy, 0).rgb);
+		float penalty = 0.0007f * float(abs(sx) + abs(sy));
+		if (rows > 0.12f || rows * 0.25f >= zero - 0.02f || rows * 0.25f + penalty > best + 0.012f)
+			continue;
+		vec4 pred = textureLod(TextureSampler, p1 + d, 0);
+		float agreement = nm_diff(pred.rgb, textureLod(TextureSampler, p3 + 3.0f * d, 0).rgb);
+		if (agreement > 0.04f || rows * 0.25f + 0.5f * agreement + penalty > best + 0.012f)
+			continue;
+		float side_l = nm_diff(hl.rgb, textureLod(TextureSampler, q - dy - x, 0).rgb) +
+			nm_diff(ll.rgb, textureLod(TextureSampler, q + dy - x, 0).rgb);
+		float side_r = nm_diff(hr.rgb, textureLod(TextureSampler, q - dy + x, 0).rgb) +
+			nm_diff(lr.rgb, textureLod(TextureSampler, q + dy + x, 0).rgb);
+		float cost = (2.0f * rows + side_l + side_r) * 0.125f;
+		if (cost > 0.055f || zero - cost < 0.025f || max(side_l, side_r) > 0.22f)
+			continue;
+		float score = cost + 0.5f * agreement + penalty;
+		if (blocks && min(nm_diff(pred.rgb, hi.rgb), nm_diff(pred.rgb, lo.rgb)) > 0.012f)
+			continue;
+		if (score > 0.025f && nm_diff(pred.rgb, spatial.rgb) > 0.22f)
+			continue;
+
+		if (score < best)
+		{
+			if (found)
+			{
+				second = best;
+				second_color = best_color;
+			}
+			best = score;
+			best_color = pred;
+			found = true;
+		}
+		else if (score < second)
+		{
+			second = score;
+			second_color = pred;
+		}
+	}
+	if (!found || best >= 0.042f ||
+		(second - best < 0.012f && nm_diff(best_color.rgb, second_color.rgb) > 0.035f))
+		return fallback;
+	// Select an actual current-field color on the doubled-pixel mask.
+	if (blocks)
+		return nm_diff(best_color.rgb, hi.rgb) <= nm_diff(best_color.rgb, lo.rgb) ? hi : lo;
+	return best_color;
+}
+
+vec4 nm5_reconstruct(bool warming_up, int vpos, int field, vec2 iptr,
+	vec2 p0, vec2 p1, vec2 p2, vec2 p3, vec2 dy, float sensitivity, float dx, float native_scale)
+{
+	if ((vpos & 1) == field)
+		return textureLod(TextureSampler, p0, 0);
+	if (iptr.y < dy.y || iptr.y > 0.5f - dy.y)
+		return nm4_reconstruct(5, warming_up, vpos, field, iptr, p0, p1, p2, p3, dy, sensitivity, dx, native_scale);
+	vec4 hi = textureLod(TextureSampler, p0 - dy, 0);
+	vec4 lo = textureLod(TextureSampler, p0 + dy, 0);
+	if (warming_up)
+	{
+		if (nm_diff(hi.rgb, lo.rgb) > 0.025f && nm5_block_edge(p0, dy, dx, native_scale, hi, lo))
+			return nm5_palette_choice(field, hi, lo, hi, false);
+		return nm4_wide_spatial(p0, dy, dx, hi, lo);
+	}
+
+	vec4 center = textureLod(TextureSampler, p1, 0);
+	vec4 old_hi = textureLod(TextureSampler, p2 - dy, 0);
+	vec4 old_lo = textureLod(TextureSampler, p2 + dy, 0);
+	vec4 old_center = textureLod(TextureSampler, p3, 0);
+	float motion = max(max(nm_diff(hi.rgb, old_hi.rgb), nm_diff(lo.rgb, old_lo.rgb)), nm_diff(center.rgb, old_center.rgb));
+	if (motion == 0.0f)
+		return center;
+
+	// Avoid intermediate colors when a moving region shows a duplicated
+	// two-native-pixel lattice. In continuous tone, keep the wide interpolator.
+	bool blocks = false;
+	if (motion > 0.016f &&
+		max(nm_diff(hi.rgb, lo.rgb), min(nm_diff(center.rgb, hi.rgb), nm_diff(center.rgb, lo.rgb))) > 0.025f)
+		blocks = nm5_block_edge(p0, dy, dx, native_scale, hi, lo);
+	if (blocks && nm_diff(hi.rgb, lo.rgb) == 0.0f)
+		return hi;
+	vec4 spatial = blocks ? nm5_palette_choice(field, hi, lo, center, true) : nm4_wide_spatial(p0, dy, dx, hi, lo);
+	// In moving non-grid content, retain the established wide/sharp fallback.
+	float weight = smoothstep(0.012f, max(0.04f, sensitivity), motion);
+	float comb = (1.0f - smoothstep(0.035f, 0.12f, nm_diff(hi.rgb, lo.rgb))) *
+		smoothstep(0.025f, 0.095f, nm_diff(center.rgb, spatial.rgb)) * smoothstep(0.006f, 0.035f, motion);
+	vec4 fallback = blocks ? spatial : mix(center, spatial, max(weight, comb));
+	if (!blocks && motion >= sensitivity && nm_diff(hi.rgb, lo.rgb) > 0.06f &&
+		min(nm_diff(spatial.rgb, hi.rgb), nm_diff(spatial.rgb, lo.rgb)) > 0.035f)
+		fallback = nm_pixel_spatial(p0, dy, dx, hi, lo, center, fallback, false);
+	if (motion < 0.035f)
+		return fallback;
+	return nm5_predict(iptr, p0, p1, p2, p3, dy, dx, native_scale, hi, lo, old_hi, old_lo, spatial, fallback, blocks);
+}
+
+vec4 nm5_entry()
+{
+	// we use the contents of the MAD frame buffer to reconstruct the missing lines from the current field.
+
+	const int code = int(ZrH.x);
+	const int idx = code & 3;
+	int   field        = idx & 1;                            // current field
+	int   vpos         = int(gl_FragCoord.y);                // vertical position of destination texture
+	float sensitivity  = ZrH.w;                              // passed from CPU, higher values mean more likely to use weave
+	vec3  motion_thr   = vec3(1.0, 1.0, 1.0) * sensitivity;  //
+	vec2  bofs         = vec2(0.0f, 0.5f);                   // position of the bank 1 relative to source texture size
+	vec2  vscale       = vec2(1.0f, 0.5f);                   // scaling factor from source to destination texture
+	vec2  lofs         = vec2(0.0f, ZrH.y) * vscale;         // distance between two adjacent lines relative to source texture size
+	vec2  iptr         = PSin_t * vscale;                    // pointer to the current pixel in the source texture
+
+	vec2 p_t0; // pointer to current pixel (missing or not) from most recent frame
+	vec2 p_t1; // pointer to current pixel (missing or not) from one frame back
+	vec2 p_t2; // pointer to current pixel (missing or not) from two frames back
+	vec2 p_t3; // pointer to current pixel (missing or not) from three frames back
+
+	switch (idx)
+	{
+		case 1:
+			p_t0 = iptr;
+			p_t1 = iptr;
+			p_t2 = iptr + bofs;
+			p_t3 = iptr + bofs;
+			break;
+		case 2:
+			p_t0 = iptr + bofs;
+			p_t1 = iptr;
+			p_t2 = iptr;
+			p_t3 = iptr + bofs;
+			break;
+		case 3:
+			p_t0 = iptr + bofs;
+			p_t1 = iptr + bofs;
+			p_t2 = iptr;
+			p_t3 = iptr;
+			break;
+		default:
+			p_t0 = iptr;
+			p_t1 = iptr + bofs;
+			p_t2 = iptr + bofs;
+			p_t3 = iptr;
+			break;
+	}
+
+
+	return nm5_reconstruct( (code & 32) != 0, vpos, field, iptr,
+		p_t0, p_t1, p_t2, p_t3, lofs, sensitivity, 1.0f / float(textureSize(TextureSampler, 0).x), ZrH.z);
+}
+
+void ps_main7()
+{
+	SV_Target0 = nm5_entry();
+}
+
 #endif
